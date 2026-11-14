@@ -1,0 +1,79 @@
+// Smoke test of the built extension inside a real VS Code with a throwaway profile: the user's own
+// settings, extensions and windows are not touched, but a VS Code window shows up for half a minute.
+// The Python Debugger and Python extensions, if installed, are loaded from ~/.vscode/extensions as
+// development extensions too, so the Python checks can run.
+// Run: npm run test:vscode   (macOS, VS Code in /Applications)
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const CODE = '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+// Short base path: VS Code puts an IPC socket into --user-data-dir and sockets are limited to ~103 chars.
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jbrw-')));
+
+// The Python Debugger and the Python extension it depends on, from the user's extensions (read only).
+const extensions = path.join(os.homedir(), '.vscode', 'extensions');
+const installed = (prefix) => (fs.existsSync(extensions) ? fs.readdirSync(extensions).filter((d) => d.startsWith(prefix)).sort().pop() : undefined);
+const pythonExtensions = [installed('ms-python.debugpy-'), installed('ms-python.python-')];
+const debugpy = pythonExtensions.every(Boolean);
+const python = (process.env.PATH ?? '').split(path.delimiter).map((d) => path.join(d, 'python3')).find((p) => fs.existsSync(p));
+
+function makeWorkspace(dir) {
+  fs.mkdirSync(path.join(dir, '.vscode'), { recursive: true });
+  const write = (file, text) => fs.writeFileSync(path.join(dir, file), text);
+  write('quick.js', "console.log('quick done');\n");
+  write('long.js', "setInterval(() => {}, 1000);\nconsole.log('long started');\n");
+  write('quick.py', "print('python done')\n");
+  write('package.json', JSON.stringify({ name: 'ws', private: true, scripts: { quick: 'node quick.js' } }, null, 2));
+  const skipFiles = ['<node_internals>/**'];
+  write('.vscode/launch.json', JSON.stringify({
+    version: '0.2.0',
+    configurations: [
+      // As the dialog creates them (src/shared/types.ts), with the files filled in.
+      { name: 'Node: quick', type: 'node', request: 'launch', program: '${workspaceFolder}/quick.js', skipFiles },
+      { name: 'Node: long', type: 'node', request: 'launch', program: '${workspaceFolder}/long.js', skipFiles },
+      { name: 'npm: quick', type: 'node', request: 'launch', runtimeExecutable: 'npm', runtimeArgs: ['run', 'quick'], console: 'integratedTerminal', skipFiles },
+      { name: 'Attach', type: 'node', request: 'attach', port: 9339, skipFiles },
+      // The interpreter as the form writes it when one is chosen: no waiting for interpreter discovery.
+      { name: 'Python: quick', type: 'debugpy', request: 'launch', program: '${workspaceFolder}/quick.py', console: 'integratedTerminal', python },
+    ],
+  }, null, 2));
+  return dir;
+}
+
+// Started from a VS Code terminal or extension these would make Code run as plain Node / talk to that VS Code.
+const env = { ...process.env };
+for (const k of Object.keys(env)) if (k === 'ELECTRON_RUN_AS_NODE' || k.startsWith('VSCODE_')) delete env[k];
+
+let failures = 0;
+try {
+  const userData = path.join(tmp, 'user');
+  fs.mkdirSync(path.join(userData, 'User'), { recursive: true });
+  fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({ 'debug.openDebug': 'neverOpen', 'debug.internalConsoleOptions': 'neverOpen' }));
+  const out = path.join(tmp, 'results.json');
+  const ws = makeWorkspace(path.join(tmp, 'ws'));
+  const r = spawnSync(CODE, [
+    `--user-data-dir=${userData}`, `--extensions-dir=${path.join(tmp, 'extensions')}`,
+    `--extensionDevelopmentPath=${root}`,
+    ...(debugpy && python ? pythonExtensions.map((d) => `--extensionDevelopmentPath=${path.join(extensions, d)}`) : []),
+    `--extensionTestsPath=${path.join(root, 'test', 'vscode.itest.cjs')}`,
+    '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', ws,
+  ], { env: { ...env, JBRW_ITEST_OUT: out, JBRW_ITEST_PYTHON: debugpy && python ? '1' : '' }, stdio: 'ignore', timeout: 180_000 });
+  if (!fs.existsSync(out)) {
+    console.log(`FAIL VS Code finished without results (exit ${r.status}${r.error ? `, ${r.error.message}` : ''})`);
+    failures++;
+  } else {
+    for (const c of JSON.parse(fs.readFileSync(out, 'utf8'))) {
+      console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${c.label}${c.ok ? '' : `  → ${JSON.stringify(c.detail)}`}`);
+      if (!c.ok) failures++;
+    }
+    if (!debugpy) console.log('skip Python: the Python Debugger and Python extensions (ms-python.debugpy, ms-python.python) are not installed');
+    else if (!python) console.log('skip Python: no python3 on PATH');
+  }
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+}
+console.log(failures ? `\n${failures} failure(s)` : '\nall checks passed');
+process.exit(failures ? 1 : 0);

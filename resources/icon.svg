@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#2B2D30"/>
+  <!-- Run -->
+  <path d="M34 30L34 94L84 62Z" fill="#5FB865" stroke="#5FB865" stroke-width="12" stroke-linejoin="round"/>
+  <!-- Debug: the bug, with a ring of the background around it -->
+  <g transform="translate(88 86)">
+    <circle r="26" fill="#2B2D30"/>
+    <g stroke="#5FB865" stroke-width="5" stroke-linecap="round" fill="none">
+      <path d="M-16 -4H-23M16 -4H23M-15 8H-22M15 8H22M-12 -14L-18 -20M12 -14L18 -20M-12 18L-17 23M12 18L17 23"/>
+    </g>
+    <ellipse cy="5" rx="13" ry="16" fill="#5FB865"/>
+    <path d="M-9 -10A9 8 0 0 1 9 -10Z" fill="#5FB865"/>
+    <path d="M0 -6V20" stroke="#2B2D30" stroke-width="3"/>
+  </g>
+</svg>

@@ -1,0 +1,1212 @@
+// Run/Debug Configurations dialog (JetBrains-style): configurations tree on the left, the form of the
+// selected one on the right, Run / Debug / Cancel / Apply / OK at the bottom.
+import '@vscode/codicons/dist/codicon.css';
+import './style.css';
+import { type EnvRow, joinArgs, type LaunchConfig, splitArgs, uniqueName } from '../src/shared/forms';
+import type { DebuggerInfo, DialogState, FromDialog, PropSchema, SaveChange, Section, ToDialog } from '../src/shared/protocol';
+import { canRun, type Ctx, type Field, type Kind, kindOf, MENU, typeDef, type TypeDef, type Values } from '../src/shared/types';
+import { kindIconHtml } from './icons';
+
+const vscode = acquireVsCodeApi();
+const post = (m: FromDialog) => vscode.postMessage(m);
+
+interface Item {
+  id: string;
+  folderPath: string;
+  folderName: string;
+  section: Section;
+  index?: number;
+  origName?: string;
+  original: string;
+  config: LaunchConfig;
+  kind: Kind;
+  readOnly: boolean;
+  allowMultiple: boolean;
+  origAllowMultiple: boolean;
+  running: boolean;
+  isNew: boolean;
+  deleted: boolean;
+}
+
+let state: DialogState | null = null;
+let lastConfigs = '';
+let items: Item[] = [];
+let selectedId: string | undefined;
+let newSeq = 0;
+let jsonMode = false;
+let jsonError = '';
+const collapsed = new Set<string>(vscode.getState<{ collapsed?: string[] }>()?.collapsed ?? []);
+const collapsedSections = new Set<string>();
+/** FastAPI instance found in a file (null: none found). */
+const detected = new Map<string, string | null>();
+/** The FastAPI form of an item was edited: don't redo "detect automatically" on it. */
+const touched = new Set<string>();
+/** Script names by package.json path (null: there is no such file). */
+const scripts = new Map<string, string[] | null>();
+/**
+ * The values of each item's form while the dialog is open: choices stay as made (an empty "Module name"
+ * would read back from launch.json as "Script path"), and fields hidden by a choice keep their text.
+ */
+const formCache = new Map<string, Values>();
+let browseSeq = 0;
+const browseTargets = new Map<number, (path: string) => void>();
+
+// ---------------------------------------------------------------- helpers
+
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const icon = (name: string, cls = '') => `<span class="codicon codicon-${name} ${cls}"></span>`;
+const selected = () => items.find((i) => i.id === selectedId && !i.deleted);
+const live = () => items.filter((i) => !i.deleted);
+const dirty = (i: Item) => i.isNew || i.deleted || JSON.stringify(i.config) !== i.original || i.allowMultiple !== i.origAllowMultiple;
+/** Hint text: `code` in backticks. */
+const hintHtml = (s: string) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+const fieldsOf = (def: TypeDef) => def.sections.flatMap((s) => s.fields);
+
+function debuggerOf(type: unknown): DebuggerInfo | undefined {
+  return state?.debuggers.find((d) => d.type === type);
+}
+
+function groupOf(i: Item): { key: string; label: string; order: number } {
+  const def = typeDef(i.kind);
+  if (def) return { key: def.kind, label: def.label, order: MENU.indexOf(def) };
+  if (i.kind === 'compound') return { key: 'compound', label: 'Compound', order: 1000 };
+  const type = String(i.config.type ?? '?');
+  return { key: `t:${type}`, label: debuggerOf(type)?.label ?? type, order: 500 };
+}
+
+/** Debuggers offered as they are (with a form from their schema): those without a form of their own here. */
+function isOtherDebugger(d: DebuggerInfo): boolean {
+  return !!d.launch && !/^pwa-/.test(d.type)
+    && !['node', 'node-terminal', 'chrome', 'msedge', 'editor-browser', 'debugpy', 'python', 'go', 'java'].includes(d.type);
+}
+
+function selectionKey(i: Item): string {
+  return `${i.folderPath}\u0000${i.section}\u0000${String(i.config.name ?? '')}`;
+}
+
+function ctxFor(i: Item, forRead = false): Ctx {
+  return {
+    folder: i.folderPath,
+    // Once the FastAPI form was edited, the app name it shows stays as typed.
+    detectedApp: forRead && touched.has(i.id) ? undefined : (file) => detected.get(file) ?? undefined,
+    scripts: (file) => scripts.get(file) ?? undefined,
+  };
+}
+
+// ---------------------------------------------------------------- layout
+
+document.getElementById('app')!.innerHTML = `
+<div class="dlg">
+  <div class="body">
+    <aside class="side" id="side">
+      <div class="side-toolbar">
+        <button class="tb" id="addBtn" title="Add New Configuration">${icon('add')}</button>
+        <button class="tb" id="removeBtn" title="Remove Configuration (⌫)">${icon('remove')}</button>
+        <button class="tb" id="copyBtn" title="Copy Configuration (⌘D)">${icon('copy')}</button>
+      </div>
+      <div class="tree" id="tree" tabindex="0"></div>
+    </aside>
+    <div class="vsplit" id="vsplit"></div>
+    <main class="pane" id="pane"></main>
+  </div>
+  <footer class="footer">
+    <span class="footer-msg" id="footerMsg"></span>
+    <span class="spacer"></span>
+    <button class="btn secondary" id="runBtn" title="Apply and run">${icon('play', 'green')}Run</button>
+    <button class="btn secondary" id="debugBtn" title="Apply and debug">${icon('debug-alt', 'green')}Debug</button>
+    <span class="gap"></span>
+    <button class="btn secondary" id="cancelBtn">Cancel</button>
+    <button class="btn secondary" id="applyBtn">Apply</button>
+    <button class="btn primary" id="okBtn">OK</button>
+  </footer>
+  <div class="menu" id="addMenu" hidden></div>
+  <div class="menu combo-menu" id="comboMenu" hidden></div>
+</div>`;
+
+const tree = $('tree');
+const pane = $('pane');
+
+// ---------------------------------------------------------------- tree
+
+function renderTree(): void {
+  const groups = new Map<string, { label: string; order: number; items: Item[] }>();
+  for (const i of live()) {
+    const g = groupOf(i);
+    const entry = groups.get(g.key) ?? { label: g.label, order: g.order, items: [] };
+    entry.items.push(i);
+    groups.set(g.key, entry);
+  }
+  const multiRoot = (state?.folders.length ?? 0) > 1;
+  const sorted = [...groups].sort((a, b) => a[1].order - b[1].order || a[1].label.localeCompare(b[1].label));
+  let html = '';
+  for (const [key, g] of sorted) {
+    const open = !collapsed.has(key);
+    const first = g.items[0];
+    html += `<div class="row group" data-group="${esc(key)}">${icon(open ? 'chevron-down' : 'chevron-right', 'twisty')}`
+      + `${kindIconHtml(first.kind, String(first.config.type))}<span class="name">${esc(g.label)}</span></div>`;
+    if (!open) continue;
+    for (const i of g.items) {
+      const cls = ['row', 'item', i.id === selectedId ? 'selected' : '', dirty(i) ? 'dirty' : '', i.running ? 'running' : ''].join(' ');
+      html += `<div class="${cls}" data-id="${esc(i.id)}">${kindIconHtml(i.kind, String(i.config.type))}`
+        + `<span class="name">${esc(i.config.name || 'Unnamed')}</span>`
+        + `${multiRoot ? `<span class="hint">${esc(i.folderName)}</span>` : ''}${i.readOnly ? icon('lock', 'hint') : ''}</div>`;
+    }
+  }
+  tree.innerHTML = html || '<div class="empty">No configurations.<br>Click + to add one.</div>';
+  tree.querySelector('.row.selected')?.scrollIntoView({ block: 'nearest' });
+}
+
+function select(id: string | undefined): void {
+  if (jsonMode && jsonError) return; // fix the JSON first
+  selectedId = id;
+  jsonMode = false;
+  renderTree();
+  renderPane();
+}
+
+tree.addEventListener('click', (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>('.row');
+  if (!row) return;
+  if (row.dataset.group) {
+    const key = row.dataset.group;
+    if (collapsed.has(key)) collapsed.delete(key);
+    else collapsed.add(key);
+    vscode.setState({ collapsed: [...collapsed] });
+    renderTree();
+  } else if (row.dataset.id) {
+    select(row.dataset.id);
+  }
+});
+
+tree.addEventListener('keydown', (e) => {
+  const visible = [...tree.querySelectorAll<HTMLElement>('.row.item')].map((r) => r.dataset.id!);
+  const at = visible.indexOf(selectedId ?? '');
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const next = visible[Math.max(0, Math.min(visible.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))];
+    if (next) select(next);
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    e.preventDefault();
+    removeSelected();
+  }
+});
+
+// ---------------------------------------------------------------- form building blocks
+
+function field(label: string, control: string, opts: { title?: string; hint?: string; id?: string } = {}): string {
+  return `<label class="lbl" ${opts.id ? `for="${opts.id}"` : ''} title="${esc(opts.title ?? '')}">${esc(label)}:</label>`
+    + `<div class="ctl">${control}${opts.hint ?? ''}</div>`;
+}
+
+type Browse = 'file' | 'folder' | 'any';
+
+function textInput(id: string, value: unknown, opts: { placeholder?: string; browse?: Browse; mono?: boolean; attrs?: string } = {}): string {
+  const input = `<input class="inp${opts.mono ? ' mono' : ''}" id="${id}" value="${esc(value)}" placeholder="${esc(opts.placeholder ?? '')}" spellcheck="false" ${opts.attrs ?? ''}>`;
+  if (!opts.browse) return input;
+  const title = opts.browse === 'folder' ? 'Choose a folder…' : 'Browse…';
+  return `<div class="inp-wrap">${input}<button class="inp-btn" data-browse="${opts.browse}" data-target="${id}" title="${title}">${icon('folder')}</button></div>`;
+}
+
+function checkbox(id: string, label: string, checked: boolean, title = ''): string {
+  return `<label class="chk" title="${esc(title)}"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''}><span>${esc(label)}</span></label>`;
+}
+
+function selectBox(id: string, options: [string, string][], value: string, cls = 'sel'): string {
+  return `<select class="${cls}" id="${id}">${options.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+}
+
+function section(key: string, title: string, body: string): string {
+  const open = !collapsedSections.has(key);
+  return `<div class="section"><div class="section-head" data-section="${key}">${icon(open ? 'chevron-down' : 'chevron-right')}<span>${esc(title)}</span><span class="rule"></span></div>`
+    + `<div class="section-body" ${open ? '' : 'hidden'}>${body}</div></div>`;
+}
+
+const ENV_TABLE = { key: 'NAME', value: 'value', sep: '=', add: 'Add variable' };
+
+function tableRow([k, v]: EnvRow, t: typeof ENV_TABLE): string {
+  return `<div class="env-row"><input class="inp mono env-k" value="${esc(k)}" placeholder="${esc(t.key)}" spellcheck="false">`
+    + `<span class="env-eq">${esc(t.sep)}</span><input class="inp mono env-v" value="${esc(v)}" placeholder="${esc(t.value)}" spellcheck="false">`
+    + `<button class="tb env-del" title="Remove">${icon('close')}</button></div>`;
+}
+
+/** Name = value rows (environment variables, path mappings). */
+function tableHtml(id: string, rows: EnvRow[], t = ENV_TABLE, attrs = ''): string {
+  return `<div class="env" id="${id}" data-key="${esc(t.key)}" data-value="${esc(t.value)}" data-sep="${esc(t.sep)}" ${attrs}>`
+    + `${rows.map((r) => tableRow(r, t)).join('')}<button class="link env-add">${icon('add')} ${esc(t.add)}</button></div>`;
+}
+
+function readTable(box: HTMLElement): EnvRow[] {
+  return [...box.querySelectorAll<HTMLElement>('.env-row')].map((r) => [
+    (r.querySelector('.env-k') as HTMLInputElement).value,
+    (r.querySelector('.env-v') as HTMLInputElement).value,
+  ]);
+}
+
+const val = (id: string) => ($(id) as HTMLInputElement | HTMLSelectElement | null)?.value ?? '';
+const checked = (id: string) => !!($(id) as HTMLInputElement | null)?.checked;
+
+// ---------------------------------------------------------------- the form
+
+function renderPane(): void {
+  const i = selected();
+  if (!i) {
+    pane.innerHTML = '<div class="pane-empty">Select a configuration, or click + to add one.</div>';
+    updateButtons();
+    return;
+  }
+  const def = typeDef(i.kind);
+  const banners: string[] = [];
+  if (i.readOnly) banners.push(`<div class="banner">${icon('lock')}Defined in the .code-workspace file — edit it there.</div>`);
+  if (state?.brokenFiles.includes(i.folderPath)) {
+    banners.push(`<div class="banner error">${icon('error')}launch.json of ${esc(i.folderName)} has syntax errors; fix it before saving here.`
+      + ` <button class="link" id="openLaunch">Open launch.json</button></div>`);
+  }
+  if (def?.extension && !debuggerOf(def.debugType)) {
+    banners.push(`<div class="banner warn">${icon('warning')}${esc(def.label)} configurations need the ${esc(def.extension.name)} extension (${esc(def.extension.id)}).`
+      + ` <button class="link" data-install="${esc(def.extension.id)}">Install</button></div>`);
+  }
+  const head = `<div class="pane-head">
+      <label class="lbl" for="f-name">Name:</label>
+      <input class="inp name" id="f-name" value="${esc(i.config.name)}" spellcheck="false" ${i.readOnly ? 'readonly' : ''}>
+      ${i.section === 'configurations' ? checkbox('f-multi', 'Allow multiple instances', i.allowMultiple, 'Start another instance instead of asking to stop the running one') : ''}
+      <button class="link json-toggle" id="jsonToggle">${jsonMode ? 'Edit as Form' : 'Edit as JSON'}</button>
+    </div>`;
+  let body: string;
+  if (jsonMode) {
+    body = `<textarea class="json mono" id="f-json" spellcheck="false">${esc(JSON.stringify(i.config, null, 4))}</textarea>`
+      + `<div class="json-error" id="jsonError">${esc(jsonError)}</div>`;
+  } else if (def) {
+    body = typedForm(i, def);
+  } else if (i.kind === 'compound') {
+    body = compoundForm(i);
+  } else {
+    body = genericForm(i);
+  }
+  pane.innerHTML = `${head}${banners.join('')}<div class="form ${i.readOnly ? 'readonly' : ''}">${body}</div>`;
+  if (i.readOnly) pane.querySelectorAll<HTMLInputElement>('.form input, .form select, .form textarea, .form button').forEach((el) => (el.disabled = true));
+  if (!jsonMode && i.kind === 'fastapi') requestDetection(i);
+  if (!jsonMode && i.kind === 'npm') requestScripts(i);
+  updateButtons();
+}
+
+/** Re-renders the form and puts the focus back where it was (a radio button, a select…). */
+function rerenderPane(): void {
+  const el = document.activeElement as HTMLInputElement | null;
+  const focus = el?.id ? `#${CSS.escape(el.id)}` : el?.name ? `input[name="${CSS.escape(el.name)}"][value="${CSS.escape(el.value)}"]` : '';
+  renderPane();
+  if (focus) pane.querySelector<HTMLElement>(focus)?.focus();
+}
+
+function taskOf(i: Item): string {
+  return typeof i.config.preLaunchTask === 'string' ? i.config.preLaunchTask : '';
+}
+
+function beforeLaunch(i: Item, task: string): string {
+  const tasks = state?.tasks[i.folderPath] ?? [];
+  const options: [string, string][] = [['', 'None'], ...tasks.map((t): [string, string] => [t, t])];
+  if (task && !tasks.includes(task)) options.push([task, `${task} (not found)`]);
+  return section('before', 'Before launch', `<div class="grid">${field('Run task', selectBox('f-task', options, task),
+    { hint: '<div class="hint-line">A task from tasks.json (preLaunchTask)</div>' })}</div>`);
+}
+
+// ---- forms of the configuration types (src/shared/types.ts)
+
+function formValues(i: Item, def: TypeDef): Values {
+  const v = def.read(i.config, ctxFor(i, true));
+  const cached = formCache.get(i.id);
+  if (cached) {
+    for (const f of fieldsOf(def)) {
+      if (f.labelSelect && f.labelSelect.id in cached) v[f.labelSelect.id] = cached[f.labelSelect.id];
+      if (f.rerender && f.id in cached) v[f.id] = cached[f.id];
+    }
+    for (const f of fieldsOf(def)) if (f.when && !f.when(v) && f.id in cached) v[f.id] = cached[f.id];
+  }
+  return v;
+}
+
+function typedForm(i: Item, def: TypeDef): string {
+  const v = formValues(i, def);
+  formCache.set(i.id, v);
+  const ctx = ctxFor(i);
+  const html = def.sections.map((s) => {
+    const body = `<div class="grid">${s.fields.filter((f) => !f.when || f.when(v)).map((f) => fieldHtml(i, f, v, ctx)).join('')}</div>`;
+    return s.title ? section(s.key, s.title, body) : body;
+  }).join('');
+  return html + beforeLaunch(i, taskOf(i));
+}
+
+const hintOf = (f: Field, v: Values) => (typeof f.hint === 'function' ? f.hint(v) : f.hint ?? '');
+
+function comboList(f: Field, v: Values, ctx: Ctx): string[] {
+  return [...new Set([...(f.options ?? []).map(([o]) => o), ...(f.suggest?.(v, ctx) ?? [])])];
+}
+
+function fieldHtml(i: Item, f: Field, v: Values, ctx: Ctx): string {
+  const id = `f-${f.id}`;
+  const value = v[f.id];
+  const placeholder = typeof f.placeholder === 'function' ? f.placeholder(v, ctx) : f.placeholder ?? '';
+  const hintText = hintOf(f, v);
+  let hint = f.hint ? `<div class="hint-line" id="h-${f.id}" ${hintText ? '' : 'hidden'}>${hintHtml(hintText)}</div>` : '';
+  let control: string;
+  switch (f.type) {
+    case 'check':
+      return `<span></span><div class="ctl">${checkbox(id, f.label, value === true, f.title)}${hint}</div>`;
+    case 'file':
+    case 'folder':
+    case 'path':
+      control = textInput(id, value, { placeholder, mono: f.mono, browse: f.type === 'path' ? 'any' : f.type });
+      break;
+    case 'combo':
+      // An editable combo box: type anything, or pick from the list (↓ or the arrow).
+      control = `<div class="inp-wrap">${textInput(id, value, { placeholder, mono: f.mono, attrs: 'autocomplete="off"' })}`
+        + `<button class="inp-btn" data-combo="${esc(f.id)}" title="Choose…" tabindex="-1">${icon('chevron-down')}</button></div>`;
+      break;
+    case 'select': {
+      const options = [...(f.options ?? [])];
+      if (typeof value === 'string' && !options.some(([o]) => o === value)) options.push([value, value]);
+      control = selectBox(id, options, String(value ?? ''));
+      break;
+    }
+    case 'radio':
+      control = `<div class="radios" id="${id}">${(f.options ?? []).map(([o, l]) => `<label class="radio"><input type="radio" name="${id}" value="${esc(o)}" ${o === value ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div>`;
+      break;
+    case 'table':
+      control = tableHtml(id, Array.isArray(value) ? value : [], f.table ?? ENV_TABLE);
+      break;
+    case 'python': {
+      const interpreters = state?.interpreters[i.folderPath];
+      const current = String(value ?? '');
+      const options: [string, string][] = [['', 'Default interpreter (selected in VS Code, or python on PATH)']];
+      for (const it of interpreters ?? []) options.push([it.path, `${it.label}  ${it.version ?? ''}`]);
+      if (current && !options.some(([o]) => o === current)) options.push([current, current]);
+      control = selectBox(id, options, current);
+      if (interpreters === undefined) hint = `<div class="hint-line">${icon('loading', 'spin')} looking for interpreters…</div>`;
+      break;
+    }
+    case 'static':
+      control = `<div class="static-val" id="${id}"><span>${esc(f.text?.(v) ?? '')}</span>`
+        + `<button class="tb" data-copy="${id}" title="Copy">${icon('copy')}</button></div>`;
+      break;
+    default:
+      control = textInput(id, value, { placeholder, mono: f.mono });
+  }
+  if (f.labelSelect) {
+    const ls = f.labelSelect;
+    const label = `<div class="lbl">${selectBox(`f-${ls.id}`, ls.options, String(v[ls.id] ?? ls.options[0][0]), 'sel lbl-select')}</div>`;
+    return `${label}<div class="ctl">${control}${hint}</div>`;
+  }
+  return field(f.label, control, { title: f.title, hint, id: f.type === 'radio' ? undefined : id });
+}
+
+function readTyped(i: Item, def: TypeDef): Values {
+  const v: Values = { ...(formCache.get(i.id) ?? formValues(i, def)) };
+  for (const f of fieldsOf(def)) {
+    if (f.labelSelect) {
+      const sel = $(`f-${f.labelSelect.id}`) as HTMLSelectElement | null;
+      if (sel) v[f.labelSelect.id] = sel.value;
+    }
+    const el = $(`f-${f.id}`);
+    if (!el || f.type === 'static') continue;
+    if (f.type === 'check') v[f.id] = (el as HTMLInputElement).checked;
+    else if (f.type === 'radio') v[f.id] = el.querySelector<HTMLInputElement>('input:checked')?.value ?? '';
+    else if (f.type === 'table') v[f.id] = readTable(el);
+    else v[f.id] = (el as HTMLInputElement).value;
+  }
+  formCache.set(i.id, v);
+  return v;
+}
+
+/** Hints and read-only fields that follow other fields (a port in a command line…). */
+function updateLive(i: Item, def: TypeDef): void {
+  const v = formCache.get(i.id);
+  if (!v) return;
+  for (const f of fieldsOf(def)) {
+    const h = $(`h-${f.id}`);
+    if (h && typeof f.hint === 'function') {
+      const t = f.hint(v);
+      h.innerHTML = hintHtml(t);
+      h.hidden = !t;
+    }
+    if (f.type === 'static' && f.text) {
+      const el = $(`f-${f.id}`)?.querySelector('span');
+      if (el) el.textContent = f.text(v);
+    }
+  }
+}
+
+function requestDetection(i: Item): void {
+  const file = (val('f-appFile') || String(formCache.get(i.id)?.appFile ?? '')).trim();
+  if (file && !detected.has(file)) post({ type: 'detectApp', file });
+}
+
+function packageJsonOf(i: Item): string {
+  return (val('f-packageJson') || String(formCache.get(i.id)?.packageJson ?? '')).trim() || `${i.folderPath}/package.json`;
+}
+
+function requestScripts(i: Item): void {
+  const file = packageJsonOf(i);
+  if (!scripts.has(file)) post({ type: 'readScripts', file });
+}
+
+// ---- Compound
+
+function compoundForm(i: Item): string {
+  const members = new Set((Array.isArray(i.config.configurations) ? i.config.configurations : [])
+    .map((m) => (typeof m === 'string' ? m : (m as { name?: string })?.name)).filter(Boolean) as string[]);
+  const candidates = live().filter((o) => o.section === 'configurations' && o.folderPath === i.folderPath).map((o) => String(o.config.name));
+  for (const m of members) if (!candidates.includes(m)) candidates.push(m);
+  const list = candidates.map((n) => `<label class="chk"><input type="checkbox" class="member" value="${esc(n)}" ${members.has(n) ? 'checked' : ''}><span>${esc(n)}</span></label>`).join('')
+    || '<span class="muted">No configurations in this folder yet.</span>';
+  return `<div class="grid">${field('Run together', `<div class="members">${list}</div>`)}`
+    + `<span></span><div class="ctl">${checkbox('f-stopall', 'Stop all of them when one is stopped', i.config.stopAll === true)}</div></div>`
+    + beforeLaunch(i, taskOf(i));
+}
+
+// ---- Any other debugger type: a form from the debugger's schema
+
+const PRIMARY = ['program', 'module', 'args', 'runtimeExecutable', 'runtimeArgs', 'cwd', 'env', 'envFile', 'console',
+  'url', 'webRoot', 'port', 'host', 'processId', 'stopOnEntry', 'sourceMaps', 'outFiles', 'skipFiles'];
+const HIDDEN = new Set(['name', 'type', 'request', 'preLaunchTask', 'postDebugTask', 'presentation', 'internalConsoleOptions', 'debugServer', '__configurationTarget']);
+const PATHS = new Set(['program', 'cwd', 'envFile', 'webRoot', 'runtimeExecutable', 'miDebuggerPath', 'sourceFileMap', 'localRoot']);
+
+function schemaProps(i: Item): Record<string, PropSchema> {
+  const d = debuggerOf(i.config.type);
+  const request = i.config.request === 'attach' ? 'attach' : 'launch';
+  return d?.[request]?.properties ?? {};
+}
+
+function genericForm(i: Item): string {
+  const props = schemaProps(i);
+  const d = debuggerOf(i.config.type);
+  const keys = Object.keys(props).filter((k) => !HIDDEN.has(k) && !props[k].deprecationMessage);
+  const primary = PRIMARY.filter((k) => keys.includes(k) || k in i.config);
+  const extra = Object.keys(i.config).filter((k) => !HIDDEN.has(k) && !keys.includes(k) && !primary.includes(k));
+  const rest = keys.filter((k) => !primary.includes(k)).sort();
+  const info = field('Type', `<span class="static">${esc(d?.label ?? i.config.type)} <span class="muted">(${esc(i.config.type)}, ${esc(i.config.request ?? 'launch')})</span></span>`);
+  const primaryHtml = primary.map((k) => propField(i, k, props[k])).join('');
+  const moreHtml = [...rest, ...extra].map((k) => propField(i, k, props[k])).join('');
+  const missing = !d ? `<div class="banner warn">${icon('warning')}No installed extension provides the "${esc(i.config.type)}" debugger.</div>` : '';
+  return `${missing}<div class="grid">${info}${primaryHtml}</div>`
+    + (moreHtml ? section(`more:${i.config.type}`, `More options (${rest.length + extra.length})`, `<div class="grid">${moreHtml}</div>`) : '')
+    + beforeLaunch(i, taskOf(i));
+}
+
+function typesOf(p: PropSchema | undefined): string[] {
+  if (!p?.type) return [];
+  return Array.isArray(p.type) ? p.type : [p.type];
+}
+
+const LABELS: Record<string, string> = {
+  cwd: 'Working directory', env: 'Environment variables', envFile: 'Env file', args: 'Arguments',
+  runtimeArgs: 'Runtime arguments', url: 'URL', webRoot: 'Web root', processId: 'Process ID', outFiles: 'Output files',
+  miDebuggerPath: 'Debugger path', MIMode: 'MI mode',
+};
+
+/** "runtimeExecutable" → "Runtime executable" (the raw name stays in the tooltip). */
+function humanize(key: string): string {
+  if (LABELS[key]) return LABELS[key];
+  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().split(/\s+/);
+  return words.map((w, n) => (n === 0 ? w[0].toUpperCase() + w.slice(1) : /^[A-Z]{2,}$/.test(w) ? w : w.toLowerCase())).join(' ');
+}
+
+function propField(i: Item, key: string, p: PropSchema | undefined): string {
+  const value = i.config[key];
+  const title = p?.markdownDescription ?? p?.description ?? '';
+  const id = `p-${key}`;
+  const types = typesOf(p);
+  const attrs = `data-prop="${esc(key)}"`;
+  let control: string;
+  if (p?.enum && p.enum.every((e) => typeof e === 'string')) {
+    const options = ['', ...(p.enum as string[])];
+    const current = typeof value === 'string' ? value : '';
+    control = `<select class="sel" id="${id}" ${attrs} data-kind="string">${options.map((o) => `<option value="${esc(o)}" ${o === current ? 'selected' : ''}>${esc(o || `(default${p.default !== undefined ? `: ${p.default}` : ''})`)}</option>`).join('')}</select>`;
+  } else if (types.includes('boolean') && (value === undefined || typeof value === 'boolean')) {
+    // Not a checkbox: "not set" is a state of its own (schema defaults are often only completion hints).
+    const current = value === true ? 'true' : value === false ? 'false' : '';
+    control = `<select class="sel short" id="${id}" ${attrs} data-kind="boolean">${([['', '(default)'], ['true', 'Yes'], ['false', 'No']] as const)
+      .map(([v, l]) => `<option value="${v}" ${v === current ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  } else if (types.includes('object') && key === 'env') {
+    control = tableHtml(id, Object.entries((value as Record<string, string>) ?? {}).map(([k, v]) => [k, String(v)]), ENV_TABLE, `${attrs} data-kind="env"`);
+  } else if ((types.includes('array') && (!p?.items || typesOf(p.items).includes('string'))) && (value === undefined || Array.isArray(value) || typeof value === 'string')) {
+    control = textInput(id, joinArgs(value), { mono: true, attrs: `${attrs} data-kind="args"` });
+  } else if ((types.includes('string') || types.length === 0) && (value === undefined || typeof value === 'string') && types.every((t) => t === 'string' || t === 'null')) {
+    control = textInput(id, value ?? '', {
+      browse: PATHS.has(key) ? (key === 'cwd' || key === 'webRoot' ? 'folder' : 'file') : undefined,
+      placeholder: p?.default !== undefined ? String(p.default) : '',
+      attrs: `${attrs} data-kind="string"`,
+    });
+  } else if ((types.includes('number') || types.includes('integer')) && (value === undefined || typeof value === 'number')) {
+    control = `<input class="inp" type="number" id="${id}" ${attrs} data-kind="number" value="${esc(value ?? '')}" placeholder="${esc(p?.default ?? '')}">`;
+  } else {
+    control = `<input class="inp mono" id="${id}" ${attrs} data-kind="json" value="${esc(value === undefined ? '' : JSON.stringify(value))}" placeholder="${esc(p?.default !== undefined ? JSON.stringify(p.default) : 'JSON value')}" spellcheck="false">`;
+  }
+  return field(humanize(key), control, { title: `${key}${title ? ` — ${title}` : ''}`, id });
+}
+
+function applyPropInput(i: Item, el: HTMLElement): void {
+  const key = el.dataset.prop!;
+  const kind = el.dataset.kind;
+  const c = { ...i.config };
+  const input = el as HTMLInputElement;
+  if (kind === 'boolean') {
+    if (input.value === '') delete c[key];
+    else c[key] = input.value === 'true';
+  } else if (kind === 'string') {
+    if (input.value === '') delete c[key];
+    else c[key] = input.value;
+  } else if (kind === 'number') {
+    if (input.value === '') delete c[key];
+    else c[key] = Number(input.value);
+  } else if (kind === 'args') {
+    const list = splitArgs(input.value);
+    if (!list.length) delete c[key];
+    else c[key] = list;
+  } else if (kind === 'json') {
+    if (input.value.trim() === '') delete c[key];
+    else {
+      try {
+        c[key] = JSON.parse(input.value);
+        input.classList.remove('invalid');
+      } catch {
+        input.classList.add('invalid');
+        return;
+      }
+    }
+  }
+  i.config = c;
+}
+
+// ---------------------------------------------------------------- reading the form back
+
+function syncFromForm(): void {
+  const i = selected();
+  if (!i || i.readOnly || jsonMode) return;
+  const def = typeDef(i.kind);
+  if (def) {
+    i.config = def.write(i.config, readTyped(i, def), ctxFor(i));
+    setTask(i);
+    updateLive(i, def);
+  } else if (i.kind === 'compound') {
+    const members = [...pane.querySelectorAll<HTMLInputElement>('input.member:checked')].map((m) => m.value);
+    i.config = { ...i.config, configurations: members };
+    if (checked('f-stopall')) i.config.stopAll = true;
+    else delete i.config.stopAll;
+    setTask(i);
+  } else {
+    setTask(i);
+  }
+}
+
+function setTask(i: Item): void {
+  if (!$('f-task')) return;
+  const task = val('f-task');
+  const c = { ...i.config };
+  if (task) c.preLaunchTask = task;
+  else delete c.preLaunchTask;
+  i.config = c;
+}
+
+function markDirty(): void {
+  const i = selected();
+  const row = i && tree.querySelector(`.row.item[data-id="${CSS.escape(i.id)}"]`);
+  if (i && row) {
+    row.classList.toggle('dirty', dirty(i));
+    row.querySelector('.name')!.textContent = String(i.config.name || 'Unnamed');
+  }
+  updateButtons();
+}
+
+pane.addEventListener('input', (e) => {
+  const i = selected();
+  if (!i || i.readOnly) return;
+  const el = e.target as HTMLElement;
+  if (el.id === 'f-name') {
+    i.config = { ...i.config, name: (el as HTMLInputElement).value };
+  } else if (el.id === 'f-json') {
+    try {
+      const parsed = JSON.parse((el as HTMLTextAreaElement).value);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('A configuration is a JSON object');
+      i.config = parsed;
+      jsonError = '';
+      formCache.delete(i.id);
+      ($('f-name') as HTMLInputElement).value = String(parsed.name ?? '');
+    } catch (err) {
+      jsonError = (err as Error).message;
+    }
+    $('jsonError').textContent = jsonError;
+  } else if (el.id === 'f-multi') {
+    i.allowMultiple = (el as HTMLInputElement).checked;
+  } else if (el.dataset.prop) {
+    if (el.dataset.kind === 'env') return; // env rows of a generic form: handled below
+    applyPropInput(i, el);
+  } else if (el.closest('[data-kind="env"]')) {
+    const box = el.closest<HTMLElement>('[data-kind="env"]')!;
+    const env = Object.fromEntries(readTable(box).filter(([k]) => k.trim()));
+    const c = { ...i.config };
+    if (Object.keys(env).length) c[box.dataset.prop!] = env;
+    else delete c[box.dataset.prop!];
+    i.config = c;
+  } else {
+    if (el.id === 'f-appName' || el.id === 'f-appFile') touched.add(i.id);
+    syncFromForm();
+  }
+  markDirty();
+});
+
+pane.addEventListener('change', (e) => {
+  const i = selected();
+  const el = e.target as HTMLInputElement;
+  if (!i || i.readOnly || jsonMode) return;
+  const def = typeDef(i.kind);
+  const id = (el.type === 'radio' ? el.name : el.id).replace(/^f-/, '');
+  // Choices that show other fields rebuild the form.
+  if (def && fieldsOf(def).some((f) => (f.id === id && f.rerender) || f.labelSelect?.id === id)) {
+    syncFromForm();
+    rerenderPane();
+    markDirty();
+  } else if (el.id === 'f-appFile') {
+    requestDetection(i);
+  } else if (el.id === 'f-packageJson') {
+    requestScripts(i);
+    updateScripts(i);
+  }
+});
+
+/** New suggestions for the npm Scripts field, if its list is open. */
+function updateScripts(i: Item): void {
+  if (!$('comboMenu').hidden && comboFor?.id === 'f-script') openCombo(i, 'script');
+}
+
+// ---- the list of an editable combo box
+
+let comboFor: HTMLInputElement | null = null;
+let comboActive = 0;
+
+function openCombo(i: Item, fieldId: string): void {
+  const def = typeDef(i.kind);
+  const f = def && fieldsOf(def).find((x) => x.id === fieldId);
+  const input = $(`f-${fieldId}`) as HTMLInputElement | null;
+  if (!def || !f || !input) return;
+  const options = comboList(f, readTyped(i, def), ctxFor(i));
+  const menu = $('comboMenu');
+  comboFor = input;
+  comboActive = Math.max(0, options.indexOf(input.value));
+  menu.innerHTML = options.length
+    ? options.map((o, n) => `<div class="menu-item${n === comboActive ? ' active' : ''}" data-value="${esc(o)}"><span>${esc(o)}</span></div>`).join('')
+    : `<div class="menu-empty">${fieldId === 'script' ? 'No scripts in this package.json' : 'Nothing to choose from'}</div>`;
+  const r = input.getBoundingClientRect();
+  menu.style.left = `${r.left}px`;
+  menu.style.top = `${r.bottom + 2}px`;
+  menu.style.minWidth = `${r.width}px`;
+  menu.hidden = false;
+  menu.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+}
+
+function closeCombo(): void {
+  $('comboMenu').hidden = true;
+  comboFor = null;
+}
+
+function pickCombo(value: string): void {
+  const input = comboFor;
+  closeCombo();
+  if (!input) return;
+  input.value = value;
+  input.focus();
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+/** Keys while a combo list is open; true when handled. */
+function comboKey(e: KeyboardEvent): boolean {
+  const rows = [...$('comboMenu').querySelectorAll<HTMLElement>('.menu-item')];
+  if (e.key === 'Escape') closeCombo();
+  else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && rows.length) {
+    rows[comboActive]?.classList.remove('active');
+    comboActive = (comboActive + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+    rows[comboActive].classList.add('active');
+    rows[comboActive].scrollIntoView({ block: 'nearest' });
+  } else if (e.key === 'Enter' && rows[comboActive]) pickCombo(rows[comboActive].dataset.value ?? '');
+  else if (e.key === 'Tab') {
+    closeCombo();
+    return false;
+  } else return false;
+  return true;
+}
+
+$('comboMenu').addEventListener('mousedown', (e) => {
+  e.preventDefault(); // keep the focus in the input
+  const row = (e.target as HTMLElement).closest<HTMLElement>('.menu-item');
+  if (row) pickCombo(row.dataset.value ?? '');
+});
+
+pane.addEventListener('keydown', (e) => {
+  const input = e.target as HTMLInputElement;
+  const i = selected();
+  if (!i || !$('comboMenu').hidden || e.key !== 'ArrowDown' || !input.closest('.inp-wrap')?.querySelector('[data-combo]')) return;
+  e.preventDefault();
+  e.stopPropagation(); // the same ↓ would move through the list just opened
+  openCombo(i, input.id.replace(/^f-/, ''));
+});
+
+pane.addEventListener('scroll', closeCombo);
+
+pane.addEventListener('click', (e) => {
+  const el = e.target as HTMLElement;
+  const i = selected();
+  const head = el.closest<HTMLElement>('.section-head');
+  if (head) {
+    const key = head.dataset.section!;
+    if (collapsedSections.has(key)) collapsedSections.delete(key);
+    else collapsedSections.add(key);
+    renderPane();
+    return;
+  }
+  if (!i) return;
+  if (el.closest('#jsonToggle')) {
+    if (jsonMode && jsonError) return;
+    jsonMode = !jsonMode;
+    jsonError = '';
+    renderPane();
+  } else if (el.closest('[data-combo]')) {
+    const id = el.closest<HTMLElement>('[data-combo]')!.dataset.combo!;
+    if (!$('comboMenu').hidden && comboFor?.id === `f-${id}`) closeCombo();
+    else openCombo(i, id);
+  } else if (el.closest('[data-copy]')) {
+    const text = $(el.closest<HTMLElement>('[data-copy]')!.dataset.copy!).textContent ?? '';
+    void navigator.clipboard.writeText(text).then(() => setMessage('Copied'), () => setMessage('Select the text and copy it', true));
+  } else if (el.closest('[data-install]')) {
+    post({ type: 'installExtension', id: el.closest<HTMLElement>('[data-install]')!.dataset.install! });
+    setMessage('Installing… the form is ready as soon as the extension is.');
+  } else if (el.closest('#openLaunch')) {
+    post({ type: 'openLaunchJson', folderPath: i.folderPath });
+  } else if (el.closest('.env-add')) {
+    const box = el.closest<HTMLElement>('.env')!;
+    const row = document.createElement('div');
+    row.innerHTML = tableRow(['', ''], { key: box.dataset.key ?? 'NAME', value: box.dataset.value ?? 'value', sep: box.dataset.sep ?? '=', add: '' });
+    const added = row.firstElementChild as HTMLElement;
+    box.insertBefore(added, el.closest('.env-add'));
+    (added.querySelector('.env-k') as HTMLInputElement).focus();
+  } else if (el.closest('.env-del')) {
+    const row = el.closest('.env-row')!;
+    const box = row.closest<HTMLElement>('.env')!;
+    row.remove();
+    box.querySelector('input')?.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!box.querySelector('input')) {
+      // Last row removed: sync directly.
+      if (box.dataset.kind === 'env') {
+        const c = { ...i.config };
+        delete c[box.dataset.prop!];
+        i.config = c;
+      } else {
+        syncFromForm();
+      }
+      markDirty();
+    }
+  } else if (el.closest('[data-browse]')) {
+    const btn = el.closest<HTMLElement>('[data-browse]')!;
+    const target = $(btn.dataset.target!) as HTMLInputElement;
+    const requestId = ++browseSeq;
+    browseTargets.set(requestId, (p) => {
+      target.value = p;
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    post({ type: 'browse', requestId, kind: btn.dataset.browse as Browse, current: target.value, folderPath: i.folderPath });
+  }
+});
+
+// ---------------------------------------------------------------- add / remove / copy
+
+function folderForNew(): { path: string; name: string } | undefined {
+  const i = selected();
+  if (i && !i.readOnly) return { path: i.folderPath, name: i.folderName };
+  return state?.folders[0];
+}
+
+function addItem(section: Section, config: LaunchConfig, folder = folderForNew()): void {
+  if (!folder) return;
+  const taken = live().filter((o) => o.folderPath === folder.path && o.section === section).map((o) => String(o.config.name));
+  config.name = uniqueName(String(config.name || 'Unnamed'), taken);
+  const item: Item = {
+    id: `n${++newSeq}`, folderPath: folder.path, folderName: folder.name, section,
+    original: '', config, kind: kindOf(config, section), readOnly: false,
+    allowMultiple: false, origAllowMultiple: false, running: false, isNew: true, deleted: false,
+  };
+  items.push(item);
+  collapsed.delete(groupOf(item).key);
+  select(item.id);
+  ($('f-name') as HTMLInputElement | null)?.select();
+}
+
+function add(action: string): void {
+  const folder = folderForNew();
+  if (!folder) return;
+  if (action === 'compound') addItem('compounds', { name: 'Unnamed', configurations: [] }, folder);
+  else if (action.startsWith('type:')) addItem('configurations', { name: 'Unnamed', type: action.slice(5), request: 'launch' }, folder);
+  else {
+    const def = typeDef(action as Kind);
+    if (def) addItem('configurations', def.create('Unnamed', { folder: folder.path, scripts: (f) => scripts.get(f) ?? undefined }), folder);
+  }
+}
+
+// ---- the "+" popup: the types by language, then the other debuggers and the types that need an extension.
+// Typing filters it, like JetBrains' speed search.
+
+interface MenuEntry {
+  action: string;
+  label: string;
+  iconHtml: string;
+  hint?: string;
+}
+
+let menuFilter = '';
+let menuActive = 0;
+const menuOpenBlocks = new Set<string>();
+
+function menuModel(): { ready: MenuEntry[][]; compound: MenuEntry; other: MenuEntry[]; missing: MenuEntry[] } {
+  const ready: MenuEntry[][] = [];
+  const missing: MenuEntry[] = [];
+  let lang = '';
+  for (const def of MENU) {
+    const entry: MenuEntry = { action: def.kind, label: def.label, iconHtml: kindIconHtml(def.kind) };
+    if (def.extension && !debuggerOf(def.debugType)) {
+      missing.push({ ...entry, hint: `needs ${def.extension.name}` });
+      continue;
+    }
+    if (def.lang !== lang) ready.push([]);
+    lang = def.lang;
+    ready[ready.length - 1].push(entry);
+  }
+  const other = (state?.debuggers ?? []).filter(isOtherDebugger)
+    .map((d): MenuEntry => ({ action: `type:${d.type}`, label: d.label, iconHtml: kindIconHtml('other', d.type) }));
+  return { ready, compound: { action: 'compound', label: 'Compound', iconHtml: kindIconHtml('compound') }, other, missing };
+}
+
+const entryHtml = (e: MenuEntry) => `<div class="menu-item" data-add="${esc(e.action)}">${e.iconHtml}<span>${esc(e.label)}</span>`
+  + `${e.hint ? `<span class="menu-hint">${esc(e.hint)}</span>` : ''}</div>`;
+
+function blockHtml(key: string, label: string, entries: MenuEntry[]): string {
+  if (!entries.length) return '';
+  const open = menuOpenBlocks.has(key);
+  return `<div class="menu-item menu-toggle" data-toggle="${key}">${icon(open ? 'chevron-down' : 'chevron-right')}<span>${esc(label)}</span></div>`
+    + (open ? entries.map(entryHtml).join('') : '');
+}
+
+function renderMenu(): void {
+  const menu = $('addMenu');
+  const m = menuModel();
+  let html: string;
+  if (menuFilter) {
+    const q = menuFilter.toLowerCase();
+    const found = [...m.ready.flat(), m.compound, ...m.other, ...m.missing].filter((e) => e.label.toLowerCase().includes(q));
+    html = `<div class="menu-title">${icon('search')}<span>${esc(menuFilter)}</span></div>`
+      + (found.length ? found.map(entryHtml).join('') : '<div class="menu-empty">Nothing found</div>');
+  } else {
+    html = '<div class="menu-title">Add New Configuration</div>'
+      + m.ready.map((g) => g.map(entryHtml).join('')).join('<div class="menu-sep"></div>')
+      + '<div class="menu-sep"></div>' + entryHtml(m.compound)
+      + (m.other.length || m.missing.length ? '<div class="menu-sep"></div>' : '')
+      + blockHtml('other', `Other debuggers (${m.other.length})`, m.other)
+      + blockHtml('missing', `${m.missing.length} more (need an extension)`, m.missing);
+  }
+  menu.innerHTML = html;
+  const rows = [...menu.querySelectorAll<HTMLElement>('.menu-item')];
+  menuActive = Math.max(0, Math.min(menuActive, rows.length - 1));
+  rows[menuActive]?.classList.add('active');
+  rows[menuActive]?.scrollIntoView({ block: 'nearest' });
+}
+
+function showAddMenu(): void {
+  const menu = $('addMenu');
+  menuFilter = '';
+  menuActive = 0;
+  renderMenu();
+  const btn = $('addBtn').getBoundingClientRect();
+  menu.style.left = `${btn.left}px`;
+  menu.style.top = `${btn.bottom + 4}px`;
+  menu.hidden = false;
+}
+
+const closeMenu = () => ($('addMenu').hidden = true);
+
+function activateMenuRow(row: HTMLElement): void {
+  if (row.dataset.toggle) {
+    const key = row.dataset.toggle;
+    if (menuOpenBlocks.has(key)) menuOpenBlocks.delete(key);
+    else menuOpenBlocks.add(key);
+    renderMenu();
+  } else if (row.dataset.add) {
+    closeMenu();
+    add(row.dataset.add);
+  }
+}
+
+$('addMenu').addEventListener('click', (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>('.menu-item');
+  if (row) activateMenuRow(row);
+});
+
+$('addMenu').addEventListener('mousemove', (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>('.menu-item');
+  const rows = [...$('addMenu').querySelectorAll<HTMLElement>('.menu-item')];
+  const at = row ? rows.indexOf(row) : -1;
+  if (at < 0 || at === menuActive) return;
+  rows[menuActive]?.classList.remove('active');
+  menuActive = at;
+  row!.classList.add('active');
+});
+
+/** Keys while the popup is open; true when handled. */
+function menuKey(e: KeyboardEvent): boolean {
+  const rows = [...$('addMenu').querySelectorAll<HTMLElement>('.menu-item')];
+  if (e.key === 'Escape') {
+    if (menuFilter) {
+      menuFilter = '';
+      renderMenu();
+    } else {
+      closeMenu();
+    }
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    menuActive = (menuActive + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % Math.max(rows.length, 1);
+    renderMenu();
+  } else if (e.key === 'Enter') {
+    if (rows[menuActive]) activateMenuRow(rows[menuActive]);
+  } else if (e.key === 'Backspace') {
+    menuFilter = menuFilter.slice(0, -1);
+    menuActive = 0;
+    renderMenu();
+  } else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    menuFilter += e.key;
+    menuActive = 0;
+    renderMenu();
+  } else {
+    return false;
+  }
+  return true;
+}
+
+document.addEventListener('mousedown', (e) => {
+  const target = e.target as HTMLElement;
+  const menu = $('addMenu');
+  if (!menu.hidden && !menu.contains(target) && !$('addBtn').contains(target)) closeMenu();
+  if (!$('comboMenu').hidden && !$('comboMenu').contains(target) && !target.closest('[data-combo]')) closeCombo();
+});
+
+function removeSelected(): void {
+  const i = selected();
+  if (!i || i.readOnly) return;
+  const visible = [...tree.querySelectorAll<HTMLElement>('.row.item')].map((r) => r.dataset.id!);
+  const at = visible.indexOf(i.id);
+  i.deleted = true;
+  jsonMode = false;
+  jsonError = '';
+  select(visible[at + 1] ?? visible[at - 1]);
+}
+
+function copySelected(): void {
+  const i = selected();
+  if (!i) return;
+  addItem(i.section, JSON.parse(JSON.stringify(i.config)));
+}
+
+$('addBtn').addEventListener('click', () => ($('addMenu').hidden ? showAddMenu() : closeMenu()));
+$('removeBtn').addEventListener('click', removeSelected);
+$('copyBtn').addEventListener('click', copySelected);
+
+// ---------------------------------------------------------------- saving
+
+function validate(): string | null {
+  if (jsonMode && jsonError) return `Fix the JSON: ${jsonError}`;
+  const seen = new Map<string, Item>();
+  for (const i of live()) {
+    const name = String(i.config.name ?? '').trim();
+    if (!name) {
+      select(i.id);
+      return 'A configuration needs a name';
+    }
+    const key = `${i.folderPath}\u0000${i.section}\u0000${name}`;
+    if (seen.has(key)) {
+      select(i.id);
+      return `There are two configurations named "${name}"`;
+    }
+    seen.set(key, i);
+    if (dirty(i) && state?.brokenFiles.includes(i.folderPath)) return `launch.json of ${i.folderName} has syntax errors`;
+  }
+  return null;
+}
+
+function save(close: boolean, run?: 'run' | 'debug'): void {
+  const error = validate();
+  if (error) {
+    setMessage(error, true);
+    return;
+  }
+  const changes: SaveChange[] = [];
+  const allowMultiple: Record<string, boolean> = {};
+  for (const i of items) {
+    if (i.readOnly || (i.isNew && i.deleted)) continue;
+    if (i.deleted) changes.push({ id: i.id, folderPath: i.folderPath, section: i.section, index: i.index, name: i.origName });
+    else if (i.isNew) changes.push({ id: i.id, folderPath: i.folderPath, section: i.section, config: i.config });
+    else if (JSON.stringify(i.config) !== i.original) {
+      changes.push({ id: i.id, folderPath: i.folderPath, section: i.section, index: i.index, name: i.origName, config: i.config });
+    }
+    if (!i.deleted && i.allowMultiple !== i.origAllowMultiple) allowMultiple[selectionKey(i)] = i.allowMultiple;
+  }
+  const sel = selected();
+  if (run && !sel) {
+    setMessage('Select a configuration to run', true);
+    return;
+  }
+  setMessage('Saving…');
+  post({ type: 'save', changes, allowMultiple, selectedId: sel ? selectionKey(sel) : undefined, close, run });
+}
+
+function setMessage(text: string, error = false): void {
+  const el = $('footerMsg');
+  el.textContent = text;
+  el.classList.toggle('error', error);
+}
+
+function updateButtons(): void {
+  const any = items.some(dirty);
+  ($('applyBtn') as HTMLButtonElement).disabled = !any;
+  const i = selected();
+  const runnable = !!i && (i.kind === 'compound' || !!debuggerOf(i.config.type));
+  // Attach configurations are debugged only, as in JetBrains.
+  ($('runBtn') as HTMLButtonElement).disabled = !runnable || !canRun(i!.config, i!.section);
+  ($('debugBtn') as HTMLButtonElement).disabled = !runnable;
+  ($('removeBtn') as HTMLButtonElement).disabled = !i || i.readOnly;
+  ($('copyBtn') as HTMLButtonElement).disabled = !i;
+}
+
+$('okBtn').addEventListener('click', () => save(true));
+$('applyBtn').addEventListener('click', () => save(false));
+$('runBtn').addEventListener('click', () => save(true, 'run'));
+$('debugBtn').addEventListener('click', () => save(true, 'debug'));
+$('cancelBtn').addEventListener('click', () => post({ type: 'cancel' }));
+
+document.addEventListener('keydown', (e) => {
+  if ((!$('comboMenu').hidden && comboKey(e)) || (!$('addMenu').hidden && menuKey(e))) {
+    e.preventDefault();
+    return;
+  }
+  const mod = e.metaKey || e.ctrlKey;
+  if (e.key === 'Escape') {
+    post({ type: 'cancel' });
+    e.preventDefault();
+  } else if (mod && e.key === 'Enter') {
+    e.preventDefault();
+    save(true);
+  } else if (mod && e.key.toLowerCase() === 'd' && document.activeElement === tree) {
+    // (No ⌘N for "+": VS Code receives keys pressed in webviews too and would open an untitled file.)
+    e.preventDefault();
+    copySelected();
+  }
+});
+
+// Splitter between the tree and the form.
+const vsplit = $('vsplit');
+vsplit.addEventListener('pointerdown', (e) => {
+  vsplit.setPointerCapture(e.pointerId);
+  const side = $('side');
+  const start = e.clientX;
+  const width = side.getBoundingClientRect().width;
+  const move = (ev: PointerEvent) => {
+    side.style.width = `${Math.max(180, Math.min(innerWidth - 360, width + ev.clientX - start))}px`;
+  };
+  const up = () => {
+    vsplit.removeEventListener('pointermove', move);
+    vsplit.removeEventListener('pointerup', up);
+  };
+  vsplit.addEventListener('pointermove', move);
+  vsplit.addEventListener('pointerup', up);
+});
+
+// The extension remembers the size the user resizes the modal window to.
+const openedAt = Date.now();
+let sizeTimer: number | undefined;
+window.addEventListener('resize', () => {
+  if (Date.now() - openedAt < 1500) return;
+  clearTimeout(sizeTimer);
+  sizeTimer = window.setTimeout(() => {
+    const nearlyScreen = innerWidth >= screen.availWidth - 80 && innerHeight >= screen.availHeight - 160;
+    if (!nearlyScreen) post({ type: 'dialogSize', width: innerWidth, height: innerHeight });
+  }, 500);
+});
+
+// ---------------------------------------------------------------- messages
+
+function onState(s: DialogState): void {
+  const configsJson = JSON.stringify(s.configs.map((c) => [c.folderPath, c.section, c.index, c.config, c.allowMultiple, c.running]));
+  const reload = configsJson !== lastConfigs || !items.some(dirty);
+  state = s;
+  for (const [file, list] of Object.entries(s.scripts)) scripts.set(file, list);
+  if (reload) {
+    lastConfigs = configsJson;
+    const keepSelection = selected() && !selected()!.isNew ? selectionKey(selected()!) : undefined;
+    items = s.configs.map((c) => ({
+      id: c.id, folderPath: c.folderPath, folderName: c.folderName, section: c.section, index: c.index,
+      origName: String(c.config.name ?? ''), original: JSON.stringify(c.config), config: c.config, kind: c.kind,
+      readOnly: c.readOnly, allowMultiple: c.allowMultiple, origAllowMultiple: c.allowMultiple, running: c.running,
+      isNew: false, deleted: false,
+    }));
+    formCache.clear();
+    selectedId = s.selectedId ?? items.find((i) => keepSelection && selectionKey(i) === keepSelection)?.id ?? items[0]?.id;
+    jsonMode = false;
+    jsonError = '';
+    setMessage('');
+    renderTree();
+    renderPane();
+  } else {
+    // Only interpreters, tasks or debuggers arrived: refresh the form without losing edits.
+    const focusedId = document.activeElement?.id;
+    renderPane();
+    if (focusedId) $(focusedId)?.focus();
+  }
+  if (!$('addMenu').hidden) renderMenu();
+}
+
+window.addEventListener('message', (e: MessageEvent<ToDialog>) => {
+  const m = e.data;
+  switch (m.type) {
+    case 'state':
+      onState(m);
+      break;
+    case 'detectedApp': {
+      const had = detected.get(m.file);
+      detected.set(m.file, m.app);
+      const i = selected();
+      if (i?.kind === 'fastapi' && !jsonMode && had !== m.app) {
+        // New placeholder text; an untouched form also re-reads "detect automatically".
+        const focusedId = document.activeElement?.id;
+        if (!touched.has(i.id)) renderPane();
+        else {
+          const input = $('f-appName') as HTMLInputElement | null;
+          if (input) input.placeholder = m.app ? `<detect automatically: ${m.app}>` : '<detect automatically>';
+          syncFromForm();
+          markDirty();
+        }
+        if (focusedId) $(focusedId)?.focus();
+      }
+      break;
+    }
+    case 'scripts': {
+      scripts.set(m.file, m.scripts);
+      const i = selected();
+      if (i?.kind === 'npm' && !jsonMode) updateScripts(i);
+      break;
+    }
+    case 'browsed':
+      browseTargets.get(m.requestId)?.(m.path);
+      browseTargets.delete(m.requestId);
+      break;
+    case 'error':
+      setMessage(m.message, true);
+      break;
+  }
+});
+
+pane.innerHTML = '<div class="pane-empty">Loading…</div>';
+post({ type: 'ready' });

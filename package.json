@@ -1,0 +1,102 @@
+{
+  "name": "jb-run-widget",
+  "displayName": "JB Run Widget",
+  "description": "JetBrains-style Run widget (configuration, Run, Debug, Stop) and Run/Debug Configurations dialog with forms for Python, FastAPI, Django, Flask, pytest, Node.js, npm, Cargo, Go and Java, on top of launch.json.",
+  "version": "0.2.0",
+  "publisher": "DrFormat",
+  "license": "MIT",
+  "icon": "resources/icon.png",
+  "galleryBanner": {
+    "color": "#2B2D30",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Debuggers",
+    "Other"
+  ],
+  "keywords": [
+    "jetbrains",
+    "pycharm",
+    "intellij",
+    "run configurations",
+    "launch.json",
+    "run",
+    "debug",
+    "fastapi",
+    "django",
+    "flask",
+    "pytest",
+    "npm",
+    "cargo",
+    "go",
+    "java"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      { "command": "jbRunWidget.run", "title": "Run", "category": "Run Widget", "icon": { "light": "resources/run-light.svg", "dark": "resources/run-dark.svg" } },
+      { "command": "jbRunWidget.debug", "title": "Debug", "category": "Run Widget", "icon": { "light": "resources/debug-light.svg", "dark": "resources/debug-dark.svg" } },
+      { "command": "jbRunWidget.stop", "title": "Stop", "category": "Run Widget", "icon": { "light": "resources/stop-light.svg", "dark": "resources/stop-dark.svg" } },
+      { "command": "jbRunWidget.rerun", "title": "Rerun", "category": "Run Widget", "icon": "$(debug-rerun)" },
+      { "command": "jbRunWidget.select", "title": "Select Configuration…", "category": "Run Widget" },
+      { "command": "jbRunWidget.runChoose", "title": "Run…", "category": "Run Widget" },
+      { "command": "jbRunWidget.debugChoose", "title": "Debug…", "category": "Run Widget" },
+      { "command": "jbRunWidget.editConfigurations", "title": "Edit Configurations…", "category": "Run Widget", "icon": "$(gear)" }
+    ],
+    "menus": {
+      "editor/title": [
+        { "command": "jbRunWidget.run", "when": "jbRunWidget.hasConfig && jbRunWidget.canRun && config.jbRunWidget.editorTitleButtons", "group": "navigation@1" },
+        { "command": "jbRunWidget.debug", "when": "jbRunWidget.hasConfig && config.jbRunWidget.editorTitleButtons", "group": "navigation@2" },
+        { "command": "jbRunWidget.stop", "when": "jbRunWidget.running && config.jbRunWidget.editorTitleButtons", "group": "navigation@3" }
+      ],
+      "commandPalette": [
+        { "command": "jbRunWidget.rerun", "when": "jbRunWidget.running" },
+        { "command": "jbRunWidget.stop", "when": "jbRunWidget.anyRunning" }
+      ]
+    },
+    "keybindings": [
+      { "command": "jbRunWidget.run", "mac": "ctrl+r", "key": "shift+f10", "when": "!terminalFocus" },
+      { "command": "jbRunWidget.debug", "mac": "ctrl+d", "key": "shift+f9", "when": "!terminalFocus" },
+      { "command": "jbRunWidget.runChoose", "mac": "ctrl+alt+r", "key": "alt+shift+f10", "when": "!terminalFocus" },
+      { "command": "jbRunWidget.debugChoose", "mac": "ctrl+alt+d", "key": "alt+shift+f9", "when": "!terminalFocus" },
+      { "command": "jbRunWidget.stop", "mac": "cmd+f2", "key": "ctrl+f2", "when": "jbRunWidget.anyRunning" }
+    ],
+    "configuration": {
+      "title": "JB Run Widget",
+      "properties": {
+        "jbRunWidget.editorTitleButtons": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Run, Debug and Stop buttons at the top right of editors."
+        }
+      }
+    },
+    "customEditors": [
+      { "viewType": "jbRunWidget.configurations", "displayName": "Run/Debug Configurations", "selector": [{ "filenamePattern": "*.jbrw-configurations" }], "priority": "option" }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p webview",
+    "test": "esbuild test/core.test.ts --bundle --platform=node --format=cjs --main-fields=module,main --outfile=out/core.test.js --log-level=warning && node out/core.test.js",
+    "test:vscode": "node esbuild.mjs && node test/vscode.run.mjs",
+    "preview": "node esbuild.mjs && esbuild test/preview.ts --bundle --platform=node --format=cjs --main-fields=module,main --alias:vscode=./test/vscode-stub.ts --outfile=out/preview.js --log-level=warning && node out/preview.js",
+    "package": "npm run typecheck && npm test && node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository -o jb-run-widget.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/vscode": "1.90.0",
+    "@vscode/codicons": "^0.0.46-24",
+    "@vscode/vsce": "^4.1.0",
+    "esbuild": "^0.28.2",
+    "jsonc-parser": "^3.3.1",
+    "typescript": "^7.0.2"
+  }
+}

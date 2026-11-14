@@ -1,0 +1,14 @@
+**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE
+!ThirdPartyNotices.txt
+!dist/extension.js
+!media/*.js
+!media/*.css
+!media/*.ttf
+!resources/icon.png
+!resources/run-*.svg
+!resources/debug-*.svg
+!resources/stop-*.svg
