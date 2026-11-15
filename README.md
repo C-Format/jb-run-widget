@@ -17,6 +17,17 @@ Run, Debug and Stop are also at the top right of editors (the `jbRunWidget.edito
 
 Starting a configuration that is already running asks to stop and rerun it, unless **Allow multiple instances** is on for it. Configurations that attach to a running process (Python Remote Debug, Attach to Node.js, Remote JVM Debug) have Debug only, as in JetBrains IDEs.
 
+## Run and Debug windows
+
+What the widget starts shows up in the **Run** and **Debug** windows of the panel, next to the Terminal, as in JetBrains IDEs:
+
+- a tab per configuration, with the icon of its type and a green dot while it runs. Running it again uses its tab; another instance of it gets a tab of its own, "Run (1)". The middle button or × closes a tab;
+- **Rerun** and **Stop** above the output; in the Debug window also Resume, Pause, Step Over, Step Into and Step Out. Threads, variables and the call stack are in VS Code's Run and Debug view;
+- the output: errors (stderr) in red, the program's colors, and links. A file with a line number (a Python traceback, `src/main.rs:10:5`) opens in the editor, a URL in the browser. When the program ends, the tab says "Process finished with exit code 0";
+- on the left: the previous and next file of a traceback, soft wrap, scroll to the end and Clear All.
+
+The output comes from the debugger, so for these starts the debugger's own console is used whatever launch.json says; launch.json doesn't change, and F5 in VS Code works as before. The windows have no keyboard input: for a program that reads it (`input()`, prompts), turn off `jbRunWidget.outputWindows` and it runs where its configuration says, a terminal for example.
+
 ## Run/Debug Configurations
 
 **Edit Configurations…** opens the dialog above the whole window:

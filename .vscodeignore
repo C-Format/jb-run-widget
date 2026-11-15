@@ -12,3 +12,4 @@
 !resources/run-*.svg
 !resources/debug-*.svg
 !resources/stop-*.svg
+!resources/*-window.svg

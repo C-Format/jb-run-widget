@@ -2,7 +2,7 @@
   "name": "jb-run-widget",
   "displayName": "JB Run Widget",
   "description": "JetBrains-style Run widget (configuration, Run, Debug, Stop) and Run/Debug Configurations dialog with forms for Python, FastAPI, Django, Flask, pytest, Node.js, npm, Cargo, Go and Java, on top of launch.json.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "DrFormat",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -80,8 +80,25 @@
           "type": "boolean",
           "default": true,
           "description": "Add the run configurations of JetBrains IDEs (.idea and .run folders) to launch.json, named \"… (from JB)\". Each one is added once: removing it here doesn't bring it back, and later changes made in the IDE aren't carried over."
+        },
+        "jbRunWidget.outputWindows": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the output of configurations started from the Run widget in the Run and Debug windows, as JetBrains IDEs do. Off: where the configuration says (a terminal or the Debug Console), for programs that read keyboard input."
         }
       }
+    },
+    "viewsContainers": {
+      "panel": [
+        { "id": "jbRunWidgetRun", "title": "Run", "icon": "resources/run-window.svg" },
+        { "id": "jbRunWidgetDebug", "title": "Debug", "icon": "resources/debug-window.svg" }
+      ]
+    },
+    "views": {
+      "jbRunWidgetRun": [{ "type": "webview", "id": "jbRunWidget.runWindow", "name": "Run" }],
+      "jbRunWidgetDebug": [
+        { "type": "webview", "id": "jbRunWidget.debugWindow", "name": "Debug" }
+      ]
     },
     "customEditors": [
       { "viewType": "jbRunWidget.configurations", "displayName": "Run/Debug Configurations", "selector": [{ "filenamePattern": "*.jbrw-configurations" }], "priority": "option" }

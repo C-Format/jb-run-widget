@@ -8,6 +8,7 @@ import { parse } from 'jsonc-parser';
 import { collectDebuggers } from '../src/debuggers';
 import { detectConfigurations } from '../src/shared/detect';
 import type { LaunchConfig } from '../src/shared/forms';
+import type { Chunk, ToConsole } from '../src/shared/consoleProtocol';
 import type { DetectedFolder, DialogState } from '../src/shared/protocol';
 import { kindOf } from '../src/shared/types';
 
@@ -223,4 +224,76 @@ page('detect', state(at('fastapi')), `${HELPERS}(async () => { await wait(300); 
 // No configurations yet: the dialog looks for them by itself.
 page('empty', state(0, allDebuggers, false));
 page('interact', state(at('fastapi')), INTERACT);
+// ---------------------------------------------------------------- the Run and Debug windows (media/console.*)
+
+/** A window page: the extension's messages played to it, and `script` run after. */
+function windowPage(name: string, mode: 'run' | 'debug', init: Extract<ToConsole, { type: 'init' }>, script = ''): void {
+  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8">
+<link rel="stylesheet" href="file://${root}/media/console.css">
+<style>:root{${vars}
+--vscode-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; --vscode-font-size: 13px;
+--vscode-editor-font-family: "JetBrains Mono", Menlo, monospace; --vscode-editor-font-size: 13px;}</style>
+</head><body class="vscode-dark" data-mode="${mode}"><div id="app"></div><pre id="out" style="display:none"></pre>
+<script>
+const INIT = ${JSON.stringify(init)};
+const sent = [];
+window.acquireVsCodeApi = () => ({
+  getState: () => undefined,
+  setState: () => {},
+  postMessage: (m) => { sent.push(m); if (m.type === 'ready') window.postMessage(INIT, '*'); },
+});
+</script>
+<script src="file://${root}/media/console.js"></script>
+${script ? `<script>${script}</script>` : ''}
+</body></html>`;
+  fs.writeFileSync(path.join(outDir, `preview-${name}.html`), html);
+}
+
+const out = (text: string): Chunk => ({ text, cat: 'out' });
+const err = (text: string): Chunk => ({ text, cat: 'err' });
+const uvicorn = (port: number): Chunk[] => [
+  err(`INFO:     Will watch for changes in these directories: ['${folder}']\n`),
+  err(`INFO:     Uvicorn running on http://127.0.0.1:${port} (Press CTRL+C to quit)\n`),
+  err('INFO:     Started reloader process [74712] using StatReload\nINFO:     Started server process [74714]\nINFO:     Waiting for application startup.\n'),
+  err('2026-11-15 18:56:26,792 - INFO - Initializing API ...\n2026-11-15 18:56:26,792 - INFO - Open ClickHouse connection clickhouse:8123\n'),
+  err('/Users/format/Projects/simdev/submarine/venv/lib/python3.9/site-packages/paramiko/pkey.py:82: CryptographyDeprecationWarning: TripleDES has been moved\n  "cipher": algorithms.TripleDES,\n'),
+  out('\x1b[32mINFO\x1b[0m:     127.0.0.1:52144 - "\x1b[1mGET /api/health HTTP/1.1\x1b[0m" \x1b[32m200 OK\x1b[0m\n'),
+  err('Traceback (most recent call last):\n'),
+  err(`  File "${folder}/app/asgi.py", line 12, in <module>\n    app = create_app()\nKeyError: 'DB_URL'\n`),
+];
+windowPage('window-run', 'run', {
+  type: 'init', mode: 'run', active: 'r2',
+  tabs: [
+    { id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false },
+    { id: 'r2', title: 'Run (1)', kind: 'fastapi', type: 'debugpy', running: true, paused: false },
+    { id: 'r3', title: 'web: dev', kind: 'npm', type: 'node', running: false, paused: false },
+  ],
+  content: { r1: uvicorn(8000), r2: uvicorn(8001), r3: [out('\n  VITE v5.4.2  ready in 312 ms\n\n  ➜  Local:   http://localhost:5173/\n'), { text: '\nProcess finished with exit code 0\n', cat: 'info' }] },
+});
+windowPage('window-debug', 'debug', {
+  type: 'init', mode: 'debug', active: 'd1',
+  tabs: [{ id: 'd1', title: 'Admin', kind: 'django', type: 'debugpy', running: true, paused: true }],
+  content: { d1: [{ text: 'debugpy listening on 127.0.0.1:54382\n', cat: 'info' }, err('Watching for file changes with StatReloader\n'),
+    out('Performing system checks...\n\nSystem check identified no issues (0 silenced).\nNovember 15, 2026 - 18:53:15\nDjango version 4.2.16, using settings \'portal.settings\'\n')] },
+});
+windowPage('window-empty', 'run', { type: 'init', mode: 'run', tabs: [], content: {} });
+// Clicks: a URL, a traceback file, Up to the previous file link, Rerun, the middle button on a tab.
+windowPage('window-interact', 'run', {
+  type: 'init', mode: 'run', active: 'r1',
+  tabs: [{ id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false }],
+  content: { r1: uvicorn(8000) },
+}, `setTimeout(() => {
+  const click = (el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  click([...document.querySelectorAll('a.link')].find((a) => a.dataset.url));
+  click([...document.querySelectorAll('a.link')].find((a) => a.dataset.line === '12'));
+  click(document.getElementById('up'));
+  click(document.getElementById('rerun'));
+  // More output, cut in the middle of a color, then a progress bar that rewrites its line.
+  window.postMessage({ type: 'append', id: 'r1', chunks: [{ text: 'tail \\x1b[3', cat: 'out' }, { text: '1mred\\x1b[0m\\n50%\\r100%\\n', cat: 'out' }] }, '*');
+  setTimeout(() => {
+    const lines = [...document.querySelectorAll('.out .line')].map((l) => l.textContent);
+    document.getElementById('out').textContent = JSON.stringify({ sent: sent.filter((m) => m.type !== 'ready'), last: lines.slice(-2) });
+  }, 100);
+}, 300);`);
+
 console.log(`${outDir}: ${allDebuggers.length} debuggers (${allDebuggers.map((d) => d.type).join(', ')})`);

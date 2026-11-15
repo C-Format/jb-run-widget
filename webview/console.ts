@@ -1,0 +1,364 @@
+// The Run and Debug windows (JetBrains-style): a tab per started configuration with its output; Rerun and
+// Stop above it (and resume, pause, steps in the Debug window); scrolling, soft wrap and Clear on the left.
+import '@vscode/codicons/dist/codicon.css';
+import './console.css';
+import { AnsiParser, findLinks, type Style } from '../src/shared/ansi';
+import type { Chunk, ConsoleMode, FromConsole, StepAction, TabInfo, ToConsole } from '../src/shared/consoleProtocol';
+import { kindIconHtml } from './icons';
+
+const vscode = acquireVsCodeApi();
+const post = (m: FromConsole) => vscode.postMessage(m);
+const mode = (document.body.dataset.mode ?? 'run') as ConsoleMode;
+/** Lines kept on screen per tab. */
+const MAX_LINES = 10_000;
+
+interface Span {
+  text: string;
+  cls: string;
+  css: string;
+}
+
+/** The output of one tab. */
+interface Output {
+  el: HTMLElement;
+  parser: AnsiParser;
+  /** The line being written and its spans: links are found once it ends. */
+  line: HTMLElement | null;
+  spans: Span[];
+  lines: number;
+  /** Keeps showing the end as output comes. */
+  follow: boolean;
+  /** The file link Up / Down went to. */
+  current?: HTMLElement;
+}
+
+let tabs: TabInfo[] = [];
+let active: string | undefined;
+const outputs = new Map<string, Output>();
+const saved = vscode.getState<{ wrap?: boolean }>() ?? {};
+let wrap = saved.wrap ?? false;
+
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const $ = (id: string) => document.getElementById(id)!;
+const icon = (name: string, cls = '') => `<span class="codicon codicon-${name} ${cls}"></span>`;
+const button = (id: string, name: string, title: string, cls = '') => `<button class="tb" id="${id}" title="${esc(title)}">${icon(name, cls)}</button>`;
+
+$('app').innerHTML = `
+<div class="win ${wrap ? 'wrap' : ''}" id="win">
+  <div class="tabs" id="tabs"></div>
+  <div class="toolbar">
+    ${button('rerun', mode === 'run' ? 'debug-rerun' : 'debug-restart', mode === 'run' ? 'Rerun' : 'Rerun with the debugger', 'green')}
+    ${button('stop', 'debug-stop', 'Stop', 'red')}
+    ${mode === 'debug' ? `<span class="sep"></span>
+    ${button('continue', 'debug-continue', 'Resume Program', 'green')}
+    ${button('pause', 'debug-pause', 'Pause Program')}
+    ${button('next', 'debug-step-over', 'Step Over')}
+    ${button('stepIn', 'debug-step-into', 'Step Into')}
+    ${button('stepOut', 'debug-step-out', 'Step Out')}
+    <span class="sep"></span>
+    <button class="link" id="variables" title="Threads, variables and the call stack are in the Run and Debug view">${icon('variable-group')}Threads &amp; Variables</button>` : ''}
+  </div>
+  <div class="main">
+    <div class="side">
+      ${button('up', 'arrow-up', 'Previous File Link')}
+      ${button('down', 'arrow-down', 'Next File Link')}
+      ${button('wrapBtn', 'word-wrap', 'Soft-Wrap')}
+      ${button('end', 'fold-down', 'Scroll to the End')}
+      ${button('clear', 'trash', 'Clear All')}
+    </div>
+    <div class="outs" id="outs"></div>
+  </div>
+</div>`;
+
+// ---------------------------------------------------------------- tabs and buttons
+
+function renderTabs(): void {
+  $('tabs').innerHTML = tabs.map((t) => `<div class="tab ${t.id === active ? 'active' : ''} ${t.running ? 'running' : ''}" data-id="${esc(t.id)}" title="${esc(t.title)}">`
+    + `${kindIconHtml(t.kind, t.type)}<span class="title">${esc(t.title)}</span>`
+    + `<button class="close" data-close="${esc(t.id)}" title="Close">${icon('close')}</button></div>`).join('');
+  for (const [id, out] of outputs) out.el.hidden = id !== active;
+  const empty = !tabs.length;
+  $('outs').classList.toggle('empty', empty);
+  if (empty) {
+    $('outs').dataset.empty = mode === 'run'
+      ? 'Nothing has run yet. Run a configuration with ▷ in the status bar or ⌃R.'
+      : 'Nothing has been debugged yet. Debug a configuration with 🐞 in the status bar or ⌃D.';
+  }
+  updateButtons();
+}
+
+function updateButtons(): void {
+  const t = tabs.find((x) => x.id === active);
+  const set = (id: string, enabled: boolean) => {
+    const el = document.getElementById(id) as HTMLButtonElement | null;
+    if (el) el.disabled = !enabled;
+  };
+  set('rerun', !!t);
+  set('stop', !!t?.running);
+  set('continue', !!t?.running && t.paused);
+  set('pause', !!t?.running && !t.paused);
+  for (const id of ['next', 'stepIn', 'stepOut']) set(id, !!t?.running && t.paused);
+  for (const id of ['up', 'down', 'clear']) set(id, !!t);
+  $('wrapBtn').classList.toggle('on', wrap);
+  const out = active ? outputs.get(active) : undefined;
+  $('end').classList.toggle('on', !!out?.follow);
+}
+
+$('tabs').addEventListener('click', (e) => {
+  const target = e.target as HTMLElement;
+  const close = target.closest<HTMLElement>('[data-close]');
+  if (close) {
+    post({ type: 'close', id: close.dataset.close! });
+    return;
+  }
+  const tab = target.closest<HTMLElement>('.tab');
+  if (tab?.dataset.id) select(tab.dataset.id);
+});
+
+// The middle button closes a tab, as in JetBrains IDEs.
+$('tabs').addEventListener('auxclick', (e) => {
+  const tab = (e.target as HTMLElement).closest<HTMLElement>('.tab');
+  if (e.button === 1 && tab?.dataset.id) post({ type: 'close', id: tab.dataset.id });
+});
+
+function select(id: string): void {
+  active = id;
+  post({ type: 'select', id });
+  renderTabs();
+  const out = outputs.get(id);
+  if (out?.follow) scrollToEnd(out);
+}
+
+const withActive = (fn: (id: string) => void) => () => {
+  if (active) fn(active);
+};
+$('rerun').addEventListener('click', withActive((id) => post({ type: 'rerun', id })));
+$('stop').addEventListener('click', withActive((id) => post({ type: 'stop', id })));
+for (const action of ['continue', 'pause', 'next', 'stepIn', 'stepOut'] as StepAction[]) {
+  document.getElementById(action)?.addEventListener('click', withActive((id) => post({ type: 'step', id, action })));
+}
+document.getElementById('variables')?.addEventListener('click', () => post({ type: 'variables' }));
+
+$('wrapBtn').addEventListener('click', () => {
+  wrap = !wrap;
+  $('win').classList.toggle('wrap', wrap);
+  vscode.setState({ ...saved, wrap });
+  updateButtons();
+});
+
+$('end').addEventListener('click', withActive((id) => {
+  const out = outputs.get(id)!;
+  out.follow = true;
+  scrollToEnd(out);
+  updateButtons();
+}));
+
+$('clear').addEventListener('click', withActive((id) => {
+  const out = outputs.get(id);
+  if (out) {
+    out.el.textContent = '';
+    out.line = null;
+    out.spans = [];
+    out.lines = 0;
+  }
+  post({ type: 'clear', id });
+}));
+
+/** Up / Down: the previous or next file in the output (a traceback line), opened in the editor. */
+function goToLink(step: 1 | -1): void {
+  const out = active ? outputs.get(active) : undefined;
+  if (!out) return;
+  const links = [...out.el.querySelectorAll<HTMLElement>('a[data-path]')];
+  if (!links.length) return;
+  const at = out.current ? links.indexOf(out.current) : -1;
+  const next = links[at < 0 ? (step > 0 ? 0 : links.length - 1) : Math.max(0, Math.min(links.length - 1, at + step))];
+  out.current?.classList.remove('current');
+  out.current = next;
+  next.classList.add('current');
+  next.scrollIntoView({ block: 'nearest' });
+  openLink(next);
+}
+$('up').addEventListener('click', () => goToLink(-1));
+$('down').addEventListener('click', () => goToLink(1));
+
+// ---------------------------------------------------------------- output
+
+function outputOf(id: string): Output {
+  let out = outputs.get(id);
+  if (!out) {
+    const el = document.createElement('div');
+    el.className = 'out';
+    el.hidden = id !== active;
+    $('outs').appendChild(el);
+    out = { el, parser: new AnsiParser(), line: null, spans: [], lines: 0, follow: true };
+    outputs.set(id, out);
+  }
+  return out;
+}
+
+function styleOf(s: Style): string {
+  const fg = s.inverse ? s.bg ?? 'var(--console-bg)' : s.fg;
+  const bg = s.inverse ? s.fg ?? 'var(--console-fg)' : s.bg;
+  return [fg ? `color:${fg}` : '', bg ? `background:${bg}` : '', s.bold ? 'font-weight:bold' : '', s.dim ? 'opacity:.6' : '',
+    s.italic ? 'font-style:italic' : '', s.underline || s.strike ? `text-decoration:${s.underline ? 'underline' : ''} ${s.strike ? 'line-through' : ''}` : '']
+    .filter(Boolean).join(';');
+}
+
+function newLine(out: Output): HTMLElement {
+  const line = document.createElement('div');
+  line.className = 'line';
+  out.el.appendChild(line);
+  out.lines++;
+  while (out.lines > MAX_LINES && out.el.firstChild) {
+    out.el.firstChild.remove();
+    out.lines--;
+  }
+  return line;
+}
+
+function write(out: Output, text: string, span: Omit<Span, 'text'>): void {
+  out.line ??= newLine(out);
+  const el = document.createElement('span');
+  if (span.cls) el.className = span.cls;
+  if (span.css) el.style.cssText = span.css;
+  el.textContent = text;
+  out.line.appendChild(el);
+  out.spans.push({ ...span, text });
+}
+
+/** A line ended: its file names and URLs become links. */
+function endLine(out: Output): void {
+  if (!out.line) out.line = newLine(out);
+  const text = out.spans.map((s) => s.text).join('');
+  const links = findLinks(text);
+  if (links.length) {
+    out.line.textContent = '';
+    let pos = 0;
+    for (const s of out.spans) {
+      const end = pos + s.text.length;
+      let from = pos;
+      while (from < end) {
+        const link = links.find((l) => l.start <= from && from < l.end);
+        const next = link ? Math.min(end, link.end) : Math.min(end, ...links.filter((l) => l.start > from).map((l) => l.start), end);
+        const piece = document.createElement(link ? 'a' : 'span');
+        if (s.cls) piece.className = s.cls;
+        if (s.css) piece.style.cssText = s.css;
+        piece.textContent = s.text.slice(from - pos, next - pos);
+        if (link) {
+          piece.classList.add('link');
+          if (link.url) piece.dataset.url = link.url;
+          else {
+            piece.dataset.path = link.path!;
+            if (link.line) piece.dataset.line = String(link.line);
+            if (link.col) piece.dataset.col = String(link.col);
+          }
+        }
+        out.line.appendChild(piece);
+        from = next;
+      }
+      pos = end;
+    }
+  }
+  out.line = null;
+  out.spans = [];
+}
+
+function append(id: string, chunks: Chunk[]): void {
+  const out = outputOf(id);
+  const shown = id === active;
+  const atEnd = out.el.scrollHeight - out.el.scrollTop - out.el.clientHeight < 4;
+  for (const chunk of chunks) {
+    const cls = chunk.cat === 'err' ? 'err' : chunk.cat === 'info' ? 'info' : '';
+    for (const seg of out.parser.feed(chunk.text)) {
+      const css = styleOf(seg.style);
+      const parts = seg.text.replace(/\r\n/g, '\n').split('\n');
+      parts.forEach((part, n) => {
+        if (n > 0) endLine(out);
+        // A carriage return starts the line over (progress bars).
+        const cr = part.lastIndexOf('\r');
+        if (cr >= 0) {
+          out.line?.replaceChildren();
+          out.spans = [];
+          part = part.slice(cr + 1);
+        }
+        if (part) write(out, part, { cls: seg.style.fg ? cls.replace('err', '') : cls, css });
+      });
+    }
+  }
+  if (shown && (out.follow || atEnd)) scrollToEnd(out);
+}
+
+function scrollToEnd(out: Output): void {
+  out.el.scrollTop = out.el.scrollHeight;
+}
+
+$('outs').addEventListener('scroll', (e) => {
+  const out = active ? outputs.get(active) : undefined;
+  if (!out || e.target !== out.el) return;
+  const atEnd = out.el.scrollHeight - out.el.scrollTop - out.el.clientHeight < 4;
+  if (out.follow !== atEnd) {
+    out.follow = atEnd;
+    updateButtons();
+  }
+}, true);
+
+function openLink(a: HTMLElement): void {
+  if (a.dataset.url) post({ type: 'openUrl', url: a.dataset.url });
+  else if (a.dataset.path && active) {
+    post({ type: 'open', id: active, path: a.dataset.path, line: Number(a.dataset.line) || undefined, col: Number(a.dataset.col) || undefined });
+  }
+}
+
+$('outs').addEventListener('click', (e) => {
+  const a = (e.target as HTMLElement).closest<HTMLElement>('a.link');
+  // Selecting text over a link doesn't open it.
+  if (a && !String(window.getSelection() ?? '')) openLink(a);
+});
+
+// ---------------------------------------------------------------- messages
+
+window.addEventListener('message', (e: MessageEvent<ToConsole>) => {
+  const m = e.data;
+  switch (m.type) {
+    case 'init':
+      tabs = m.tabs;
+      active = m.active ?? tabs[tabs.length - 1]?.id;
+      for (const out of outputs.values()) out.el.remove();
+      outputs.clear();
+      for (const t of tabs) append(t.id, m.content[t.id] ?? []);
+      renderTabs();
+      break;
+    case 'tabs': {
+      tabs = m.tabs;
+      active = m.active && tabs.some((t) => t.id === m.active) ? m.active : tabs.some((t) => t.id === active) ? active : tabs[tabs.length - 1]?.id;
+      for (const [id, out] of outputs) {
+        if (!tabs.some((t) => t.id === id)) {
+          out.el.remove();
+          outputs.delete(id);
+        }
+      }
+      for (const t of tabs) outputOf(t.id);
+      renderTabs();
+      break;
+    }
+    case 'append':
+      append(m.id, m.chunks);
+      break;
+    case 'clear': {
+      const out = outputs.get(m.id);
+      if (out) {
+        out.el.textContent = '';
+        out.line = null;
+        out.spans = [];
+        out.lines = 0;
+        out.parser = new AnsiParser();
+        out.follow = true;
+        out.current = undefined;
+      }
+      break;
+    }
+  }
+});
+
+renderTabs();
+post({ type: 'ready' });

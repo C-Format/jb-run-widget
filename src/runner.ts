@@ -1,5 +1,6 @@
 // Starting, stopping and rerunning configurations, and knowing which of them are running.
 import * as vscode from 'vscode';
+import type { Consoles } from './consoles';
 import { canRun } from './shared/types';
 import { type ConfigStore, configKey, type RunConfig } from './store';
 
@@ -18,6 +19,8 @@ export class Runner implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [this.emitter];
   /** Compound launches waiting for their member sessions: member name → compound key. */
   private readonly pendingCompound = new Map<string, { key: string; until: number }>();
+  /** The Run and Debug windows, told about each start (set by extension.ts). */
+  consoles?: Consoles;
 
   constructor(private readonly store: ConfigStore) {
     this.disposables.push(
@@ -43,7 +46,8 @@ export class Runner implements vscode.Disposable {
     return [...this.sessions].filter(([, l]) => l.length).map(([k]) => k);
   }
 
-  async start(c: RunConfig, mode: Mode): Promise<boolean> {
+  /** `tab`: the tab of the Run or Debug window to show it in (its Rerun). */
+  async start(c: RunConfig, mode: Mode, tab?: string): Promise<boolean> {
     // Attaching to a process means debugging it: Run does the same as Debug there.
     if (!canRun(c.config, c.section)) mode = 'debug';
     if (this.isRunning(c) && !this.store.allowMultiple(c.key)) {
@@ -62,8 +66,12 @@ export class Runner implements vscode.Disposable {
         if (name) this.pendingCompound.set(name, { key: c.key, until: Date.now() + 10_000 });
       }
     }
+    this.consoles?.expect(c, mode, tab);
     const ok = await vscode.debug.startDebugging(c.folder, c.name, { noDebug: mode === 'run' });
-    if (!ok) void vscode.window.showErrorMessage(`Could not start '${c.name}'. See the Debug Console or Output for details.`);
+    if (!ok) {
+      this.consoles?.forget(c);
+      void vscode.window.showErrorMessage(`Could not start '${c.name}'. See the Debug Console or Output for details.`);
+    }
     return ok;
   }
 
@@ -83,7 +91,8 @@ export class Runner implements vscode.Disposable {
   async rerun(c: RunConfig): Promise<void> {
     const mode = this.modeOf(c) ?? 'run';
     await this.stop(c);
-    await vscode.debug.startDebugging(c.folder, c.name, { noDebug: mode === 'run' });
+    this.consoles?.expect(c, mode);
+    if (!(await vscode.debug.startDebugging(c.folder, c.name, { noDebug: mode === 'run' }))) this.consoles?.forget(c);
   }
 
   private keyOf(s: vscode.DebugSession): string | undefined {

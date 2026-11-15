@@ -14,10 +14,10 @@ const ended = new Set();
 /** Waits until `test()` holds, polling; returns its last value. */
 async function until(test, ms = 20000) {
   const end = Date.now() + ms;
-  let v = test();
+  let v = await test();
   while (!v && Date.now() < end) {
     await sleep(200);
-    v = test();
+    v = await test();
   }
   return v;
 }
@@ -70,6 +70,17 @@ exports.run = async () => {
     check('Run starts a Node.js configuration (by name)', s);
     check('…without the debugger (noDebug)', s?.configuration.noDebug === true, s?.configuration);
     check('…and its session ends with the program', await until(() => s && ended.has(s.id)));
+    // Its output is in the Run window, once, and the tab says the program finished.
+    const windows = () => vscode.commands.executeCommand('jbRunWidget._windows');
+    const tabNamed = async (title, mode) => (await windows()).find((t) => t.title === title && t.mode === mode);
+    const times = (text, what) => (text ?? '').split(what).length - 1;
+    let tab = await until(async () => {
+      const t = await tabNamed('Node: quick', 'run');
+      return t && !t.running ? t : undefined;
+    }, 10000);
+    tab = await tab;
+    check('Run window: a tab with the output of the program, once', tab && times(tab.text, 'quick done') === 1, tab);
+    check('…and "Process finished" when it ends', /Process finished( with exit code 0)?\n$/.test(tab?.text ?? ''), tab?.text);
 
     // npm in the integrated terminal: the session also ends when the script does.
     n = started.length;
@@ -77,6 +88,8 @@ exports.run = async () => {
     s = await until(() => sessionOf('npm: quick', n));
     check('Run starts an npm configuration', s, started.map((x) => x.configuration.name));
     check('…and its session ends with the script', await until(() => s && ended.has(s.id), 30000));
+    tab = await tabNamed('npm: quick', 'run');
+    check('Run window: the npm script\'s output, once, though launch.json says the terminal', tab && times(tab.text, 'quick done') === 1, tab);
 
     // Debug, Rerun, Stop.
     n = started.length;
@@ -89,8 +102,16 @@ exports.run = async () => {
     const again = await until(() => sessionOf('Node: long', n));
     check('Rerun stops it and starts it again', again && ended.has(s?.id) && !again.configuration.noDebug);
     await sleep(1500);
+    const debugTabs = (await windows()).filter((t) => t.mode === 'debug' && t.title.startsWith('Node: long'));
+    check('Debug window: one tab, reused by Rerun, running, with the program\'s output',
+      debugTabs.length === 1 && debugTabs[0].running && times(debugTabs[0].text, 'long started') === 1, debugTabs);
     await vscode.commands.executeCommand('jbRunWidget.stop');
     check('Stop ends it', await until(() => again && ended.has(again.id)));
+    tab = await until(async () => {
+      const t = await tabNamed('Node: long', 'debug');
+      return t && !t.running ? t : undefined;
+    }, 10000);
+    check('…and its tab says so', !!(await tab), await tabNamed('Node: long', 'debug'));
 
     // An attach configuration: Run debugs it.
     inspected = cp.spawn(process.execPath.includes('Code') ? 'node' : process.execPath, ['--inspect=9339', path.join(ws, 'long.js')], { stdio: 'ignore' });
@@ -109,6 +130,12 @@ exports.run = async () => {
       s = await until(() => sessionOf('Python: quick', n), 30000);
       check('Run starts a Python configuration through debugpy', s && s.configuration.noDebug === true, s?.configuration);
       check('…and its session ends with the script', await until(() => s && ended.has(s.id), 30000));
+      const py = await until(async () => {
+        const t = await tabNamed('Python: quick', 'run');
+        return t && !t.running ? t : undefined;
+      }, 10000);
+      const pyTab = await py;
+      check('Run window: the Python script\'s output, and its exit code', pyTab && times(pyTab.text, 'python done') === 1 && /exit code 0/.test(pyTab.text), pyTab);
     }
 
     // A name that isn't there starts nothing.

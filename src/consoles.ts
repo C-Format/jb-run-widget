@@ -1,0 +1,415 @@
+// The Run and Debug windows, as in JetBrains IDEs: a tab per configuration started from the widget with
+// its output, Rerun and Stop, and in the Debug window resume, pause and steps. The output comes from the
+// debugger: for these starts the console is set to the debugger's own (captureOutput); launch.json
+// stays as it is, and starts from elsewhere (F5) go where the configuration says.
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import type { Chunk, ConsoleMode, FromConsole, StepAction, TabInfo, ToConsole } from './shared/consoleProtocol';
+import { type LaunchConfig, PYTHON_TYPES } from './shared/forms';
+import { type Kind, kindOf } from './shared/types';
+import { type ConfigStore, configKey, type RunConfig } from './store';
+
+export const WINDOW_VIEWS: Record<ConsoleMode, string> = { run: 'jbRunWidget.runWindow', debug: 'jbRunWidget.debugWindow' };
+/** Marks the configuration of a session whose output goes to a window. */
+const MARK = '__jbRunWidget';
+/** Output kept per tab; the oldest goes first, as in JetBrains' cyclic buffer. */
+const MAX_CHARS = 2_000_000;
+
+interface Mark {
+  mode: ConsoleMode;
+  /** The tab to show it in (Rerun of that tab). */
+  tab?: string;
+}
+
+interface Tab {
+  id: string;
+  mode: ConsoleMode;
+  key: string;
+  name: string;
+  title: string;
+  kind: Kind;
+  type: string;
+  folderPath: string;
+  cwd?: string;
+  session?: vscode.DebugSession;
+  /** The session with the program's threads: js-debug runs the program in a child session. */
+  threads?: vscode.DebugSession;
+  threadId?: number;
+  running: boolean;
+  paused: boolean;
+  exitCode?: number;
+  chunks: Chunk[];
+  size: number;
+}
+
+interface Expected {
+  folder: string;
+  name: string;
+  mode: ConsoleMode;
+  tab?: string;
+  until: number;
+}
+
+export class Consoles implements vscode.Disposable {
+  private tabs: Tab[] = [];
+  private active: Partial<Record<ConsoleMode, string>> = {};
+  private views: Partial<Record<ConsoleMode, vscode.WebviewView>> = {};
+  private ready = new Set<ConsoleMode>();
+  private expected: Expected[] = [];
+  private outbox = new Map<string, Chunk[]>();
+  private flushTimer?: NodeJS.Timeout;
+  private seq = 0;
+  private revealed = 0;
+  private readonly disposables: vscode.Disposable[] = [];
+  /** Starts a configuration again in a tab (Runner.start); set by extension.ts. */
+  restart?: (c: RunConfig, mode: ConsoleMode, tab: string) => Promise<unknown>;
+
+  constructor(private readonly ctx: vscode.ExtensionContext, private readonly store: ConfigStore) {
+    for (const mode of ['run', 'debug'] as const) {
+      this.disposables.push(vscode.window.registerWebviewViewProvider(WINDOW_VIEWS[mode],
+        { resolveWebviewView: (view) => this.resolve(mode, view) }, { webviewOptions: { retainContextWhenHidden: true } }));
+    }
+    this.disposables.push(
+      vscode.debug.registerDebugConfigurationProvider('*', { resolveDebugConfiguration: (folder, config) => this.resolveConfiguration(folder, config) }),
+      vscode.debug.registerDebugAdapterTrackerFactory('*', { createDebugAdapterTracker: (s) => this.tracker(s) }),
+      vscode.debug.onDidTerminateDebugSession((s) => this.ended(s)),
+    );
+  }
+
+  get enabled(): boolean {
+    return vscode.workspace.getConfiguration('jbRunWidget').get<boolean>('outputWindows', true);
+  }
+
+  /** The next start of this configuration (of the members of a compound) shows its output in a window. */
+  expect(c: RunConfig, mode: ConsoleMode, tab?: string): void {
+    if (!this.enabled) return;
+    const now = Date.now();
+    this.expected = this.expected.filter((e) => e.until > now);
+    const names = c.section === 'compounds' ? members(c.config) : [c.name];
+    for (const name of names) this.expected.push({ folder: c.folderPath, name, mode, tab: names.length === 1 ? tab : undefined, until: now + 30_000 });
+  }
+
+  /** That start didn't happen. */
+  forget(c: RunConfig): void {
+    const names = new Set(c.section === 'compounds' ? members(c.config) : [c.name]);
+    this.expected = this.expected.filter((e) => !names.has(e.name));
+  }
+
+  /** For tests: what the windows show. */
+  snapshot(): { title: string; mode: ConsoleMode; running: boolean; exitCode?: number; text: string }[] {
+    return this.tabs.map((t) => ({ title: t.title, mode: t.mode, running: t.running, exitCode: t.exitCode, text: t.chunks.map((c) => c.text).join('') }));
+  }
+
+  private resolveConfiguration(folder: vscode.WorkspaceFolder | undefined, config: vscode.DebugConfiguration): vscode.DebugConfiguration {
+    const now = Date.now();
+    const candidates = this.expected.filter((e) => e.name === config.name && e.until > now);
+    const e = candidates.find((x) => x.folder === (folder?.uri.fsPath ?? '')) ?? candidates[0];
+    if (!e) return config;
+    this.expected.splice(this.expected.indexOf(e), 1);
+    captureOutput(config);
+    config[MARK] = { mode: e.mode, tab: e.tab } satisfies Mark;
+    return config;
+  }
+
+  private tracker(session: vscode.DebugSession): vscode.DebugAdapterTracker | undefined {
+    const root = rootOf(session);
+    const mark = root.configuration[MARK] as Mark | undefined;
+    if (!mark) return undefined;
+    const tab = session === root ? this.attach(root, mark) : this.tabs.find((t) => t.session === root);
+    if (!tab) return undefined;
+    return { onDidSendMessage: (m) => this.message(tab, session, m) };
+  }
+
+  /** The tab of a new session: the one Rerun was pressed in, a finished one of the same configuration, or a new one. */
+  private attach(root: vscode.DebugSession, mark: Mark): Tab {
+    const name = String(root.configuration.name ?? root.name);
+    const folderPath = root.workspaceFolder?.uri.fsPath ?? '';
+    const key = configKey(folderPath, 'configurations', name);
+    const mode = mark.mode;
+    let tab = this.tabs.find((t) => t.id === mark.tab && !t.running) ?? this.tabs.find((t) => t.key === key && t.mode === mode && !t.running);
+    if (tab) {
+      tab.chunks = [];
+      tab.size = 0;
+      this.outbox.delete(tab.id);
+      this.post(mode, { type: 'clear', id: tab.id });
+    } else {
+      const others = this.tabs.filter((t) => t.mode === mode && t.name === name).length;
+      tab = {
+        id: `t${++this.seq}`, mode, key, name, title: others ? `${name} (${others})` : name, kind: 'other', type: '',
+        folderPath, running: true, paused: false, chunks: [], size: 0,
+      };
+      this.tabs.push(tab);
+    }
+    const config = this.store.find(key)?.config ?? (root.configuration as LaunchConfig);
+    Object.assign(tab, {
+      session: root, threads: undefined, threadId: undefined, running: true, paused: false, exitCode: undefined, folderPath,
+      kind: kindOf(config), type: String(config.type ?? ''), cwd: typeof root.configuration.cwd === 'string' ? root.configuration.cwd : undefined,
+    });
+    this.active[mode] = tab.id;
+    this.sendTabs(mode);
+    this.reveal(mode);
+    return tab;
+  }
+
+  private message(tab: Tab, session: vscode.DebugSession, m: { type?: string; event?: string; body?: Record<string, unknown> }): void {
+    if (m?.type !== 'event') return;
+    const body = m.body ?? {};
+    if (session !== tab.session) tab.threads = session;
+    switch (m.event) {
+      case 'output': {
+        const category = String(body.category ?? 'console');
+        if (category === 'telemetry' || typeof body.output !== 'string') return;
+        this.write(tab, { text: body.output, cat: category === 'stderr' ? 'err' : category === 'stdout' ? 'out' : 'info' });
+        break;
+      }
+      case 'exited':
+        if (typeof body.exitCode === 'number') tab.exitCode = body.exitCode;
+        break;
+      case 'stopped':
+        tab.paused = true;
+        tab.threads = session;
+        if (typeof body.threadId === 'number') tab.threadId = body.threadId;
+        this.sendTabs(tab.mode);
+        break;
+      case 'continued':
+        tab.paused = false;
+        this.sendTabs(tab.mode);
+        break;
+    }
+  }
+
+  private write(tab: Tab, chunk: Chunk): void {
+    if (!chunk.text) return;
+    const last = tab.chunks[tab.chunks.length - 1];
+    if (last?.cat === chunk.cat) last.text += chunk.text;
+    else tab.chunks.push({ ...chunk });
+    tab.size += chunk.text.length;
+    while (tab.size > MAX_CHARS && tab.chunks.length > 1) tab.size -= tab.chunks.shift()!.text.length;
+    const queued = this.outbox.get(tab.id) ?? [];
+    queued.push(chunk);
+    this.outbox.set(tab.id, queued);
+    this.flushTimer ??= setTimeout(() => this.flush(), 50);
+  }
+
+  private flush(): void {
+    this.flushTimer = undefined;
+    for (const [id, chunks] of this.outbox) {
+      const tab = this.tabs.find((t) => t.id === id);
+      if (tab) this.post(tab.mode, { type: 'append', id, chunks });
+    }
+    this.outbox.clear();
+  }
+
+  private ended(session: vscode.DebugSession): void {
+    const tab = this.tabs.find((t) => t.session === session && t.running);
+    if (!tab) return;
+    tab.running = false;
+    tab.paused = false;
+    const before = tab.chunks[tab.chunks.length - 1]?.text.endsWith('\n') === false ? '\n' : '';
+    this.write(tab, { text: `${before}\nProcess finished${tab.exitCode === undefined ? '' : ` with exit code ${tab.exitCode}`}\n`, cat: 'info' });
+    this.sendTabs(tab.mode);
+  }
+
+  /** Shows the window when something starts in it, as JetBrains does, keeping the focus where it is. */
+  private reveal(mode: ConsoleMode): void {
+    // A compound starts several at once: one reveal is enough.
+    if (Date.now() - this.revealed < 1000) return;
+    this.revealed = Date.now();
+    const view = this.views[mode];
+    if (view) {
+      view.show(true);
+      return;
+    }
+    const editor = vscode.window.activeTextEditor;
+    void vscode.commands.executeCommand(`${WINDOW_VIEWS[mode]}.focus`).then(() => {
+      if (editor) void vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+    });
+  }
+
+  // ---------------------------------------------------------------- the webviews
+
+  private resolve(mode: ConsoleMode, view: vscode.WebviewView): void {
+    this.views[mode] = view;
+    this.ready.delete(mode);
+    const media = vscode.Uri.joinPath(this.ctx.extensionUri, 'media');
+    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    view.webview.html = this.html(view.webview, media, mode);
+    view.webview.onDidReceiveMessage((m: FromConsole) => void this.onMessage(mode, m).catch((e) => void vscode.window.showErrorMessage(String(e?.message ?? e))));
+    view.onDidDispose(() => {
+      if (this.views[mode] === view) delete this.views[mode];
+      this.ready.delete(mode);
+    });
+  }
+
+  private post(mode: ConsoleMode, m: ToConsole): void {
+    if (this.ready.has(mode)) void this.views[mode]?.webview.postMessage(m);
+  }
+
+  private info(t: Tab): TabInfo {
+    return { id: t.id, title: t.title, kind: t.kind, type: t.type, running: t.running, paused: t.paused };
+  }
+
+  private sendTabs(mode: ConsoleMode): void {
+    this.post(mode, { type: 'tabs', tabs: this.tabs.filter((t) => t.mode === mode).map((t) => this.info(t)), active: this.active[mode] });
+  }
+
+  private async onMessage(mode: ConsoleMode, m: FromConsole): Promise<void> {
+    if (m.type === 'ready') {
+      this.ready.add(mode);
+      const tabs = this.tabs.filter((t) => t.mode === mode);
+      this.post(mode, {
+        type: 'init', mode, tabs: tabs.map((t) => this.info(t)), active: this.active[mode],
+        content: Object.fromEntries(tabs.map((t) => [t.id, t.chunks])),
+      });
+      return;
+    }
+    if (m.type === 'openUrl') {
+      await vscode.env.openExternal(vscode.Uri.parse(m.url));
+      return;
+    }
+    if (m.type === 'variables') {
+      await vscode.commands.executeCommand('workbench.view.debug');
+      return;
+    }
+    const tab = this.tabs.find((t) => t.id === m.id);
+    if (!tab) return;
+    switch (m.type) {
+      case 'select':
+        this.active[mode] = tab.id;
+        break;
+      case 'stop':
+        if (tab.session && tab.running) await vscode.debug.stopDebugging(tab.session);
+        break;
+      case 'rerun':
+        await this.rerun(tab);
+        break;
+      case 'step':
+        await this.step(tab, m.action);
+        break;
+      case 'clear':
+        tab.chunks = [];
+        tab.size = 0;
+        break;
+      case 'close':
+        if (tab.running) {
+          const choice = await vscode.window.showWarningMessage(`'${tab.title}' is running`, { modal: true, detail: 'Stop it?' }, 'Stop');
+          if (choice !== 'Stop') return;
+          if (tab.session) await stopAndWait(tab.session);
+        }
+        this.tabs = this.tabs.filter((t) => t !== tab);
+        if (this.active[mode] === tab.id) this.active[mode] = this.tabs.filter((t) => t.mode === mode).pop()?.id;
+        this.sendTabs(mode);
+        break;
+      case 'open':
+        await this.open(tab, m.path, m.line, m.col);
+        break;
+    }
+  }
+
+  private async rerun(tab: Tab): Promise<void> {
+    const c = this.store.find(tab.key);
+    if (!c) {
+      void vscode.window.showWarningMessage(`'${tab.name}' isn't in launch.json any more`);
+      return;
+    }
+    if (tab.running && tab.session) await stopAndWait(tab.session);
+    await this.restart?.(c, tab.mode, tab.id);
+  }
+
+  private async step(tab: Tab, action: StepAction): Promise<void> {
+    const session = tab.threads ?? tab.session;
+    if (!session || !tab.running) return;
+    let threadId = tab.threadId;
+    if (threadId === undefined || action === 'pause') {
+      const reply = await session.customRequest('threads');
+      threadId = (reply?.threads as { id: number }[] | undefined)?.[0]?.id ?? threadId;
+    }
+    if (threadId === undefined) return;
+    await session.customRequest(action, { threadId });
+  }
+
+  /** A file named in the output: relative to the program's working directory or to the folder. */
+  private async open(tab: Tab, file: string, line?: number, col?: number): Promise<void> {
+    const name = file.replace(/^~(?=[\\/])/, os.homedir());
+    const candidates = path.isAbsolute(name) ? [name] : [tab.cwd, tab.folderPath].filter((d): d is string => !!d).map((d) => path.join(d, name));
+    const found = candidates.find((p) => fs.existsSync(p) && fs.statSync(p).isFile());
+    if (!found) return;
+    const at = new vscode.Position(Math.max(0, (line ?? 1) - 1), Math.max(0, (col ?? 1) - 1));
+    await vscode.window.showTextDocument(vscode.Uri.file(found), { selection: new vscode.Range(at, at), preview: true });
+  }
+
+  private html(webview: vscode.Webview, media: vscode.Uri, mode: ConsoleMode): string {
+    const js = webview.asWebviewUri(vscode.Uri.joinPath(media, 'console.js'));
+    const css = webview.asWebviewUri(vscode.Uri.joinPath(media, 'console.css'));
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const csp = [`default-src 'none'`, `img-src ${webview.cspSource} data:`, `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `font-src ${webview.cspSource}`, `script-src 'nonce-${nonce}'`].join('; ');
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${css}">
+</head>
+<body data-mode="${mode}"><div id="app"></div><script nonce="${nonce}" src="${js}"></script></body>
+</html>`;
+  }
+
+  dispose(): void {
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    for (const d of this.disposables) d.dispose();
+  }
+}
+
+/**
+ * The console of the debugger itself for a start shown in a window: its output then comes as debugger
+ * messages. Only for this start; launch.json isn't touched.
+ */
+export function captureOutput(c: vscode.DebugConfiguration): void {
+  const type = String(c.type);
+  const launch = c.request !== 'attach';
+  if (PYTHON_TYPES.includes(type) && launch) {
+    c.console = 'internalConsole';
+    // Without a terminal Python buffers its output: lines would come in batches.
+    c.env = { ...(c.env && typeof c.env === 'object' ? c.env : {}), PYTHONUNBUFFERED: '1' };
+  } else if ((type === 'node' || type === 'pwa-node') && launch) {
+    c.console = 'internalConsole';
+    // Everything the program writes, not only console.log through the debugger.
+    c.outputCapture = 'std';
+  } else if (type === 'lldb' && launch) {
+    c.terminal = 'console';
+  } else if ((type === 'go' || type === 'java') && launch) {
+    c.console = 'internalConsole';
+  }
+  // The window shows the output: the Debug Console doesn't need to open.
+  c.internalConsoleOptions = 'neverOpen';
+}
+
+function rootOf(s: vscode.DebugSession): vscode.DebugSession {
+  while (s.parentSession) s = s.parentSession;
+  return s;
+}
+
+function members(config: LaunchConfig): string[] {
+  const list = Array.isArray(config.configurations) ? config.configurations : [];
+  return list.map((m) => (typeof m === 'string' ? m : (m as { name?: string })?.name)).filter((n): n is string => !!n);
+}
+
+function stopAndWait(session: vscode.DebugSession): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      sub.dispose();
+      clearTimeout(timer);
+      resolve();
+    };
+    const sub = vscode.debug.onDidTerminateDebugSession((s) => {
+      if (s.id === session.id) done();
+    });
+    const timer = setTimeout(done, 5000);
+    void vscode.debug.stopDebugging(session);
+  });
+}

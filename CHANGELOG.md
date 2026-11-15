@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0
+
+- **Run and Debug windows**, as in JetBrains IDEs: a tab per started configuration (several instances: "Run (1)") with a green dot while it runs; Rerun and Stop, and in the Debug window Resume, Pause and the steps; the output with stderr in red, colors, and links to files with line numbers and to URLs; "Process finished with exit code N"; soft wrap, scroll to the end, Clear All. Keyboard input isn't supported there: `jbRunWidget.outputWindows` turns the windows off.
+
 ## 0.4.0
 
 - **Configurations from JetBrains IDEs** come into launch.json by themselves when a folder is opened, named "… (from JB)": the run configurations of PyCharm, WebStorm, RustRover, GoLand and IntelliJ IDEA in `.idea` and `.run` (Python, FastAPI, Django, Flask, pytest, npm, Node.js, JavaScript Debug, Cargo, Go, Java and compounds), with their interpreter, environment and working directory. Each comes over once: removed ones stay removed, later changes made in the IDE aren't carried over, new ones are. The rest is skipped. Setting: `jbRunWidget.importFromJetBrains`.

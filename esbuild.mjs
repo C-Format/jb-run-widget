@@ -29,6 +29,16 @@ const configs = [
     outfile: 'media/dialog.js',
     loader: { '.ttf': 'file' },
   },
+  // The Run and Debug windows.
+  {
+    ...common,
+    entryPoints: ['webview/console.ts'],
+    platform: 'browser',
+    format: 'iife',
+    target: 'chrome120',
+    outfile: 'media/console.js',
+    loader: { '.ttf': 'file' },
+  },
 ];
 
 /** ThirdPartyNotices.txt from the packages that actually ended up in the bundles. */

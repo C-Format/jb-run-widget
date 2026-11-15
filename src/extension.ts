@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { detectInWorkspace } from './detect';
+import { Consoles } from './consoles';
 import { ConfigurationsDialog } from './dialog';
 import { JetBrainsImport } from './jetbrains';
 import { type Mode, Runner } from './runner';
@@ -12,6 +13,9 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   const widget = new RunWidget(store, runner);
   const dialog = new ConfigurationsDialog(ctx, store, runner);
   const jetbrains = new JetBrainsImport(store, ctx.workspaceState);
+  const consoles = new Consoles(ctx, store);
+  runner.consoles = consoles;
+  consoles.restart = (c, mode, tab) => runner.start(c, mode, tab);
   const cmd = (id: string, fn: (...args: any[]) => unknown) => vscode.commands.registerCommand(id, fn);
 
   /** `name`: a configuration to select first (a keybinding's "args"); editor title buttons pass a URI instead. */
@@ -34,7 +38,9 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   };
 
   ctx.subscriptions.push(
-    store, runner, widget, dialog, jetbrains,
+    store, runner, widget, dialog, jetbrains, consoles,
+    // For tests: what the Run and Debug windows show (not in the command palette).
+    cmd('jbRunWidget._windows', () => consoles.snapshot()),
     vscode.window.registerCustomEditorProvider(ConfigurationsDialog.viewType, dialog.window.provider, {
       webviewOptions: { retainContextWhenHidden: true },
       supportsMultipleEditorsPerDocument: false,

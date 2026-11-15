@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { applyChanges, minimalEdit, readLaunch } from '../src/launchFile';
+import { AnsiParser, findLinks } from '../src/shared/ansi';
 import { describeInterpreter, findInterpreters, resolveInterpreter } from '../src/python';
 import {
   commonFromConfig, commonToConfig, detectFastApiApp, fastApiFromConfig, fastApiToConfig, joinArgs, type LaunchConfig,
@@ -564,6 +565,30 @@ assert.equal(edit('jvmremote', jr, { port: '' }).port, 5005);
   assert.equal(jbImportName('gobuild', 'Google sync'), 'Go Build Google sync (from JB)', 'a whole word only');
   assert.equal(jbImportName('node', 'node server'), 'node server (from JB)');
   assert.equal(convertJb(configs.find((c) => c.name === 'shop')!, { ...jctx, exists: () => false }), undefined, 'Django without manage.py');
+}
+
+// ---------------------------------------------------------------- console output (src/shared/ansi.ts)
+{
+  const p = new AnsiParser();
+  const red = 'var(--vscode-terminal-ansiRed)';
+  assert.deepEqual(p.feed('plain \x1b[31mred\x1b[0m done'), [{ text: 'plain ', style: {} }, { text: 'red', style: { fg: red } }, { text: ' done', style: {} }]);
+  assert.deepEqual(p.feed('a\x1b[1;3'), [{ text: 'a', style: {} }], 'an escape sequence cut by the end of a chunk…');
+  assert.deepEqual(p.feed('2mb'), [{ text: 'b', style: { bold: true, fg: 'var(--vscode-terminal-ansiGreen)' } }], '…is completed by the next one');
+  assert.deepEqual(p.feed('\x1b[38;5;208mo\x1b[38;2;1;2;3mt\x1b[39;22m'), [
+    { text: 'o', style: { bold: true, fg: 'rgb(255, 135, 0)' } }, { text: 't', style: { bold: true, fg: 'rgb(1, 2, 3)' } }]);
+  assert.deepEqual(p.feed('\x1b]0;title\x07x\x1b[2Ky'), [{ text: 'xy', style: {} }], 'titles and cursor movement are dropped');
+  assert.deepEqual(new AnsiParser().feed('\x1b[91mbright\x1b[m'), [{ text: 'bright', style: { fg: 'var(--vscode-terminal-ansiBrightRed)' } }]);
+
+  const links = (s: string) => findLinks(s).map((l) => [s.slice(l.start, l.end), l.url ?? `${l.path}:${l.line}${l.col ? `:${l.col}` : ''}`]);
+  assert.deepEqual(links('INFO:     Uvicorn running on http://127.0.0.1:8001 (Press CTRL+C to quit)'), [['http://127.0.0.1:8001', 'http://127.0.0.1:8001']]);
+  const pkey = '/Users/me/venv/lib/python3.9/site-packages/paramiko/pkey.py';
+  assert.deepEqual(links(`${pkey}:82: CryptographyDeprecationWarning: TripleDES`), [[`${pkey}:82`, `${pkey}:82`]]);
+  assert.deepEqual(links('  File "/app/main.py", line 12, in <module>'), [['/app/main.py', '/app/main.py:12']]);
+  assert.deepEqual(links('    at Object.<anonymous> (/srv/app.js:10:15)'), [['/srv/app.js:10:15', '/srv/app.js:10:15']]);
+  assert.deepEqual(links('  --> src/main.rs:10:5'), [['src/main.rs:10:5', 'src/main.rs:10:5']]);
+  assert.deepEqual(links('see app.py:7 and file:///home/u/x.mjs:3:7'), [['app.py:7', 'app.py:7'], ['/home/u/x.mjs:3:7', '/home/u/x.mjs:3:7']]);
+  assert.deepEqual(links('debugpy listening on 127.0.0.1:54382 at 12:30:45, Django version 4.2.16, settings.base:1'), [], 'addresses, times, versions');
+  assert.deepEqual(links('docs (https://x.dev/a_(b)), more: https://y.dev/c.'), [['https://x.dev/a_(b)', 'https://x.dev/a_(b)'], ['https://y.dev/c', 'https://y.dev/c']]);
 }
 
 // ---------------------------------------------------------------- Python interpreters (src/python.ts), with fake ones
