@@ -90,6 +90,17 @@ exports.run = async () => {
     tab = await tab;
     check('Run window: a tab with the output of the program, once', tab && times(tab.text, 'quick done') === 1, tab);
     check('…and "Process finished" when it ends', /Process finished( with exit code 0)?\n$/.test(tab?.text ?? ''), tab?.text);
+    // The first line is the command, as JetBrains IDEs start the console.
+    const firstLine = (t) => (t?.text ?? '').split('\n')[0];
+    check('…its first line is the command: node from PATH and the program',
+      /^\S*node(\.exe)? /.test(firstLine(tab)) && firstLine(tab).endsWith(` ${path.join(ws, 'quick.js')}`), firstLine(tab));
+    // The widget: the icon of the type in the status bar from the extension's font, in the list in color.
+    const widget = await vscode.commands.executeCommand('jbRunWidget._widget');
+    const item = (label) => widget.items.find((i) => i.label === label);
+    check('Status bar: the configuration with the Node.js icon of the extension\'s font', widget.selector === '$(jbrw-node) Node: quick $(chevron-down)', widget.selector);
+    check('…the list with the colored icons of the types, codicons for the rest',
+      item('Node: quick')?.icon === 'resources/types/node.svg' && item('FastAPI Run (from JB)')?.icon === 'resources/types/fastapi.svg'
+      && item('Attach')?.icon === 'resources/types/nodeattach.svg' && item('By port')?.icon === '$(layers)' && item('Edit Configurations…')?.icon === '$(gear)', widget.items);
 
     // npm in the integrated terminal: the session also ends when the script does.
     n = started.length;
@@ -99,6 +110,7 @@ exports.run = async () => {
     check('…and its session ends with the script', await until(() => s && ended.has(s.id), 30000));
     tab = await tabNamed('npm: quick', 'run');
     check('Run window: the npm script\'s output, once, though launch.json says the terminal', tab && times(tab.text, 'quick done') === 1, tab);
+    check('…its first line: npm run quick', /^\S*npm(\.cmd)? run quick$/.test(firstLine(tab)), firstLine(tab));
 
     // Debug, Rerun, Stop.
     n = started.length;
@@ -114,6 +126,7 @@ exports.run = async () => {
     const debugTabs = (await windows()).filter((t) => t.mode === 'debug' && t.title.startsWith('Node: long'));
     check('Debug window: one tab, reused by Rerun, running, with the program\'s output',
       debugTabs.length === 1 && debugTabs[0].running && times(debugTabs[0].text, 'long started') === 1, debugTabs);
+    check('…the command first there too', firstLine(debugTabs[0]).endsWith(` ${path.join(ws, 'long.js')}`), firstLine(debugTabs[0]));
     await vscode.commands.executeCommand('jbRunWidget.stop');
     check('Stop ends it', await until(() => again && ended.has(again.id)));
     tab = await until(async () => {
@@ -121,6 +134,28 @@ exports.run = async () => {
       return t && !t.running ? t : undefined;
     }, 10000);
     check('…and its tab says so', !!(await tab), await tabNamed('Node: long', 'debug'));
+
+    // View Breakpoints and Mute Breakpoints of the Debug window: VS Code's commands; Mute shows as pressed
+    // while VS Code's breakpoints are deactivated, as the debugger hears of it.
+    check('View Breakpoints and Mute Breakpoints have their VS Code commands',
+      ['workbench.debug.action.focusBreakpointsView', 'workbench.debug.viewlet.action.toggleBreakpointsActivatedAction'].every((c) => commands.includes(c)));
+    const bp = new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(path.join(ws, 'order', 'client.js')), new vscode.Position(0, 0)));
+    vscode.debug.addBreakpoints([bp]);
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.debug', 'Node: long');
+    s = await until(() => sessionOf('Node: long', n));
+    await sleep(2000);
+    const muted = () => vscode.commands.executeCommand('jbRunWidget._muted');
+    const toggleBreakpoints = () => vscode.commands.executeCommand('workbench.debug.viewlet.action.toggleBreakpointsActivatedAction');
+    const mutedBefore = await muted();
+    await toggleBreakpoints();
+    const mutedOn = await until(() => muted(), 5000);
+    await toggleBreakpoints();
+    const mutedOff = await until(async () => !(await muted()), 5000);
+    check('Mute Breakpoints follows VS Code\'s Toggle Activate Breakpoints', mutedBefore === false && mutedOn === true && mutedOff === true, { mutedBefore, mutedOn, mutedOff });
+    await vscode.commands.executeCommand('jbRunWidget.stop');
+    await until(() => s && ended.has(s.id), 10000);
+    vscode.debug.removeBreakpoints([bp]);
 
     // An attach configuration: Run debugs it.
     inspected = cp.spawn(process.execPath.includes('Code') ? 'node' : process.execPath, ['--inspect=9339', path.join(ws, 'long.js')], { stdio: 'ignore' });
@@ -145,6 +180,8 @@ exports.run = async () => {
       }, 10000);
       const pyTab = await py;
       check('Run window: the Python script\'s output, and its exit code', pyTab && times(pyTab.text, 'python done') === 1 && /exit code 0/.test(pyTab.text), pyTab);
+      const pyConfig = launch().configurations.find((c) => c.name === 'Python: quick');
+      check('…its first line: the interpreter and the script', firstLine(pyTab) === `${pyConfig?.python} ${path.join(ws, 'quick.py')}`, firstLine(pyTab));
     }
 
     // ⌃⇧R on a file launch.json has no configuration for: a temporary one, run, its output in the Run window.

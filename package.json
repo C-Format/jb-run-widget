@@ -2,7 +2,7 @@
   "name": "jb-run-widget",
   "displayName": "JB Run Widget",
   "description": "JetBrains-style Run widget (configuration, Run, Debug, Stop) and Run/Debug Configurations dialog with forms for Python, FastAPI, Django, Flask, pytest, Node.js, npm, Cargo, Go and Java, on top of launch.json.",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "DrFormat",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -117,7 +117,19 @@
     },
     "customEditors": [
       { "viewType": "jbRunWidget.configurations", "displayName": "Run/Debug Configurations", "selector": [{ "filenamePattern": "*.jbrw-configurations" }], "priority": "option" }
-    ]
+    ],
+    "icons": {
+      "jbrw-python": { "description": "Python configuration", "default": { "fontPath": "./media/types.ttf", "fontCharacter": "\\E001" } },
+      "jbrw-fastapi": { "description": "FastAPI configuration", "default": { "fontPath": "./media/types.ttf", "fontCharacter": "\\E002" } },
+      "jbrw-django": { "description": "Django Server configuration", "default": { "fontPath": "./media/types.ttf", "fontCharacter": "\\E003" } },
+      "jbrw-flask": { "description": "Flask Server configuration", "default": { "fontPath": "./media/types.ttf", "fontCharacter": "\\E004" } },
+      "jbrw-pytest": { "description": "pytest configuration", "default": { "fontPath": "./media/types.ttf", "fontCharacter": "\\E005" } },
+      "jbrw-node": { "description": "Node.js configuration", "default": { "fontPath": "./media/types.ttf", "fontCharacter": "\\E006" } },
+      "jbrw-npm": { "description": "npm configuration", "default": { "fontPath": "./media/types.ttf", "fontCharacter": "\\E007" } },
+      "jbrw-js": { "description": "JavaScript Debug configuration", "default": { "fontPath": "./media/types.ttf", "fontCharacter": "\\E008" } },
+      "jbrw-cargo": { "description": "Cargo configuration", "default": { "fontPath": "./media/types.ttf", "fontCharacter": "\\E009" } },
+      "jbrw-go": { "description": "Go configuration", "default": { "fontPath": "./media/types.ttf", "fontCharacter": "\\E00A" } }
+    }
   },
   "scripts": {
     "build": "node esbuild.mjs",
@@ -135,6 +147,8 @@
     "@vscode/vsce": "^4.1.0",
     "esbuild": "^0.28.2",
     "jsonc-parser": "^3.3.1",
+    "svg2ttf": "^6.1.0",
+    "svgpath": "^2.6.0",
     "typescript": "^7.0.2"
   }
 }

@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { commandLine } from './shared/commandLine';
 import { compoundMembers } from './shared/compound';
 import type { Chunk, ConsoleMode, FromConsole, StepAction, TabInfo, ToConsole } from './shared/consoleProtocol';
 import { type LaunchConfig, PYTHON_TYPES } from './shared/forms';
@@ -18,6 +19,8 @@ export const WINDOW_VIEWS: Record<ConsoleMode, string> = { run: 'jbRunWidget.run
 const MARK = '__jbRunWidget';
 /** Output kept per tab; the oldest goes first, as in JetBrains' cyclic buffer. */
 const MAX_CHARS = 2_000_000;
+/** Whether breakpoints are muted, as far as the extension knows: VS Code keeps it per workspace and doesn't tell. */
+const MUTED_KEY = 'jbRunWidget.breakpointsMuted';
 
 interface Mark {
   mode: ConsoleMode;
@@ -128,7 +131,34 @@ export class Consoles implements vscode.Disposable {
     if (!mark) return undefined;
     const tab = session === root ? this.attach(root, mark) : this.tabs.find((t) => t.session === root);
     if (!tab) return undefined;
-    return { onDidSendMessage: (m) => this.message(tab, session, m) };
+    return { onDidSendMessage: (m) => this.message(tab, session, m), onWillReceiveMessage: (m) => this.request(m) };
+  }
+
+  /**
+   * Whether breakpoints are muted, from the breakpoints VS Code sends to the debugger: none for a file that
+   * has some means muted. Looked at a moment later, as the extension host hears of a breakpoint added or
+   * removed after the debugger does.
+   */
+  private request(m: { type?: string; command?: string; arguments?: { source?: { path?: unknown }; breakpoints?: unknown } }): void {
+    if (m?.type !== 'request' || m.command !== 'setBreakpoints') return;
+    const file = m.arguments?.source?.path;
+    if (typeof file !== 'string') return;
+    const sent = Array.isArray(m.arguments?.breakpoints) ? m.arguments.breakpoints.length : 0;
+    setTimeout(() => {
+      const has = vscode.debug.breakpoints.some((b) => b.enabled && b instanceof vscode.SourceBreakpoint && samePath(b.location.uri.fsPath, file));
+      if (has) this.setMuted(sent === 0);
+    }, 500);
+  }
+
+  /** Breakpoints muted, as far as the extension can tell. */
+  get muted(): boolean {
+    return this.ctx.workspaceState.get<boolean>(MUTED_KEY, false);
+  }
+
+  private setMuted(muted: boolean): void {
+    if (muted === this.muted) return;
+    void this.ctx.workspaceState.update(MUTED_KEY, muted);
+    this.post('debug', { type: 'muted', muted });
   }
 
   /** The tab of a new session: the one Rerun was pressed in, a finished one of the same configuration, or a new one. */
@@ -156,6 +186,10 @@ export class Consoles implements vscode.Disposable {
       session: root, threads: undefined, threadId: undefined, running: true, paused: false, exitCode: undefined, folderPath,
       kind: kindOf(config), type: String(config.type ?? ''), cwd: typeof root.configuration.cwd === 'string' ? root.configuration.cwd : undefined,
     });
+    // The command first, as JetBrains IDEs start the console.
+    const resolved = root.configuration as LaunchConfig;
+    const command = commandLine(resolved, { which: (name) => which(name, resolved.env), delimiter: path.delimiter });
+    if (command) this.write(tab, { text: `${command}\n`, cat: 'info' });
     this.active[mode] = tab.id;
     this.sendTabs(mode);
     this.reveal(mode);
@@ -270,7 +304,7 @@ export class Consoles implements vscode.Disposable {
       const tabs = this.tabs.filter((t) => t.mode === mode);
       this.post(mode, {
         type: 'init', mode, tabs: tabs.map((t) => this.info(t)), active: this.active[mode],
-        content: Object.fromEntries(tabs.map((t) => [t.id, t.chunks])),
+        content: Object.fromEntries(tabs.map((t) => [t.id, t.chunks])), muted: this.muted,
       });
       return;
     }
@@ -280,6 +314,16 @@ export class Consoles implements vscode.Disposable {
     }
     if (m.type === 'variables') {
       await vscode.commands.executeCommand('workbench.view.debug');
+      return;
+    }
+    // JetBrains' Breakpoints dialog is VS Code's Breakpoints view.
+    if (m.type === 'viewBreakpoints') {
+      await vscode.commands.executeCommand('workbench.debug.action.focusBreakpointsView');
+      return;
+    }
+    if (m.type === 'muteBreakpoints') {
+      await vscode.commands.executeCommand('workbench.debug.viewlet.action.toggleBreakpointsActivatedAction');
+      this.setMuted(!this.muted);
       return;
     }
     const tab = this.tabs.find((t) => t.id === m.id);
@@ -396,6 +440,33 @@ export function captureOutput(c: vscode.DebugConfiguration, window = true): void
   }
   // The window shows the output: the Debug Console doesn't need to open.
   if (window) c.internalConsoleOptions = 'neverOpen';
+}
+
+/** The full path of a program on PATH (the configuration's own PATH, if it sets one), as the debugger finds it. */
+function which(name: string, env: unknown): string | undefined {
+  if (name.includes('/') || name.includes('\\')) return undefined;
+  const own = env && typeof env === 'object' ? (env as Record<string, unknown>).PATH : undefined;
+  const dirs = (typeof own === 'string' ? own : process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const windows = process.platform === 'win32';
+  const exts = windows && !path.extname(name) ? (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((e) => e.toLowerCase()) : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const file = path.join(dir, name + ext);
+      try {
+        if (!fs.statSync(file).isFile()) continue;
+        if (!windows) fs.accessSync(file, fs.constants.X_OK);
+        return file;
+      } catch {
+        // not here
+      }
+    }
+  }
+  return undefined;
+}
+
+function samePath(a: string, b: string): boolean {
+  const n = (p: string) => (process.platform === 'linux' ? path.normalize(p) : path.normalize(p).toLowerCase());
+  return n(a) === n(b);
 }
 
 function rootOf(s: vscode.DebugSession): vscode.DebugSession {

@@ -8,7 +8,7 @@ Everything is stored in the usual `.vscode/launch.json`, so VS Code's own Run an
 
 On the right of the status bar:
 
-- the selected configuration with the icon of its type. Click it to pick another one: ▷ and 🐞 next to each start it right away, and Edit Configurations… is at the bottom of the list;
+- the selected configuration with the icon of its type (Python, FastAPI, Django, npm, Cargo, Go…). Click it to pick another one from the list, which shows the icons in color: ▷ and 🐞 next to each start it right away, and Edit Configurations… is at the bottom of the list;
 - ▷ **Run** starts the configuration without the debugger. While it runs, it turns into ↻ Rerun;
 - 🐞 **Debug** starts it under the debugger. While debugging, it turns into ↻ Rerun;
 - ■ **Stop**, while the configuration runs.
@@ -22,8 +22,8 @@ Starting a configuration that is already running asks to stop and rerun it, unle
 What the widget starts shows up in the **Run** and **Debug** windows of the panel, next to the Terminal, as in JetBrains IDEs:
 
 - a tab per configuration, with the icon of its type and a green dot while it runs. Running it again uses its tab; another instance of it gets a tab of its own, "Run (1)". The middle button or × closes a tab;
-- **Rerun** and **Stop** above the output; in the Debug window also Resume, Pause, Step Over, Step Into and Step Out. Threads, variables and the call stack are in VS Code's Run and Debug view;
-- the output: errors (stderr) in red, the program's colors, and links. A file with a line number (a Python traceback, `src/main.rs:10:5`) opens in the editor, a URL in the browser. When the program ends, the tab says "Process finished with exit code 0";
+- **Rerun** and **Stop** above the output; in the Debug window also Resume, Pause, Step Over, Step Into and Step Out, then **View Breakpoints** (VS Code's Breakpoints view) and **Mute Breakpoints**, which turns all breakpoints off and on. Threads, variables and the call stack are in VS Code's Run and Debug view;
+- the output, starting with the command line, as in JetBrains IDEs: `/…/.venv/bin/python -m uvicorn app.main:app --reload`, `/opt/homebrew/bin/npm run dev`, `cargo run --bin core`. Errors (stderr) are in red, the program's colors are kept, and there are links: a file with a line number (a Python traceback, `src/main.rs:10:5`) opens in the editor, a URL in the browser. When the program ends, the tab says "Process finished with exit code 0";
 - on the left: the previous and next file of a traceback, soft wrap, scroll to the end and Clear All;
 - ⌘F (Ctrl+F) finds in the output: Enter and ⇧Enter go through the matches, Aa matches case, .* takes a regular expression.
 

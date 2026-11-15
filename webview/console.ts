@@ -42,6 +42,12 @@ const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.ch
 const $ = (id: string) => document.getElementById(id)!;
 const icon = (name: string, cls = '') => `<span class="codicon codicon-${name} ${cls}"></span>`;
 const button = (id: string, name: string, title: string, cls = '') => `<button class="tb" id="${id}" title="${esc(title)}">${icon(name, cls)}</button>`;
+/** JetBrains' View Breakpoints (one breakpoint behind another) and Mute Breakpoints (a crossed-out one). */
+const bpIcon = (body: string) => `<svg class="bp" viewBox="0 0 16 16" width="16" height="16">${body}</svg>`;
+const VIEW_BREAKPOINTS = bpIcon('<mask id="bp-behind"><rect width="16" height="16" fill="#fff"/><circle cx="6" cy="10" r="5.3"/></mask>'
+  + '<circle class="bp-dot" cx="10" cy="6" r="4" mask="url(#bp-behind)"/><circle class="bp-dot" cx="6" cy="10" r="4"/>');
+const MUTE_BREAKPOINTS = bpIcon('<mask id="bp-cut"><rect width="16" height="16" fill="#fff"/><path d="M2 14 14 2" stroke="#000" stroke-width="3.4"/></mask>'
+  + '<circle class="bp-dot" cx="8" cy="8" r="5" mask="url(#bp-cut)"/><path class="bp-slash" d="M2.6 13.4 13.4 2.6"/>');
 
 $('app').innerHTML = `
 <div class="win ${wrap ? 'wrap' : ''}" id="win">
@@ -55,6 +61,9 @@ $('app').innerHTML = `
     ${button('next', 'debug-step-over', 'Step Over')}
     ${button('stepIn', 'debug-step-into', 'Step Into')}
     ${button('stepOut', 'debug-step-out', 'Step Out')}
+    <span class="sep"></span>
+    <button class="tb" id="viewBreakpoints" title="View Breakpoints">${VIEW_BREAKPOINTS}</button>
+    <button class="tb" id="muteBreakpoints" title="Mute Breakpoints">${MUTE_BREAKPOINTS}</button>
     <span class="sep"></span>
     <button class="link" id="variables" title="Threads, variables and the call stack are in the Run and Debug view">${icon('variable-group')}Threads &amp; Variables</button>` : ''}
   </div>
@@ -148,6 +157,12 @@ for (const action of ['continue', 'pause', 'next', 'stepIn', 'stepOut'] as StepA
   document.getElementById(action)?.addEventListener('click', withActive((id) => post({ type: 'step', id, action })));
 }
 document.getElementById('variables')?.addEventListener('click', () => post({ type: 'variables' }));
+document.getElementById('viewBreakpoints')?.addEventListener('click', () => post({ type: 'viewBreakpoints' }));
+document.getElementById('muteBreakpoints')?.addEventListener('click', () => post({ type: 'muteBreakpoints' }));
+
+function showMuted(muted: boolean): void {
+  document.getElementById('muteBreakpoints')?.classList.toggle('on', muted);
+}
 
 $('wrapBtn').addEventListener('click', () => {
   wrap = !wrap;
@@ -486,6 +501,10 @@ window.addEventListener('message', (e: MessageEvent<ToConsole>) => {
       outputs.clear();
       for (const t of tabs) append(t.id, m.content[t.id] ?? []);
       renderTabs();
+      showMuted(m.muted);
+      break;
+    case 'muted':
+      showMuted(m.muted);
       break;
     case 'tabs': {
       tabs = m.tabs;

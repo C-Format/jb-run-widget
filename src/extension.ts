@@ -11,7 +11,7 @@ import { RunWidget } from './widget';
 export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   const store = new ConfigStore(ctx.workspaceState);
   const runner = new Runner(store);
-  const widget = new RunWidget(store, runner);
+  const widget = new RunWidget(store, runner, ctx.extensionUri);
   const dialog = new ConfigurationsDialog(ctx, store, runner);
   const jetbrains = new JetBrainsImport(store, ctx.workspaceState);
   const consoles = new Consoles(ctx, store);
@@ -51,6 +51,8 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
     store, runner, widget, dialog, jetbrains, consoles, lens,
     // For tests: what the Run and Debug windows show (not in the command palette).
     cmd('jbRunWidget._windows', () => consoles.snapshot()),
+    cmd('jbRunWidget._widget', () => widget.snapshot()),
+    cmd('jbRunWidget._muted', () => consoles.muted),
     vscode.window.registerCustomEditorProvider(ConfigurationsDialog.viewType, dialog.window.provider, {
       webviewOptions: { retainContextWhenHidden: true },
       supportsMultipleEditorsPerDocument: false,

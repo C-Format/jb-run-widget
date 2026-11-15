@@ -115,6 +115,10 @@ button { font: inherit; color: inherit; }
 .tb.on { background: var(--vscode-inputOption-activeBackground, var(--vscode-toolbar-activeBackground)); }
 .green { color: var(--green); }
 .red { color: var(--red); }
+/* View Breakpoints, Mute Breakpoints: breakpoints in their color, the crossing line in that of icons. */
+.bp { color: var(--vscode-debugIcon-breakpointForeground, #e51400); }
+.bp-dot { fill: currentColor; fill-opacity: 0.25; stroke: currentColor; stroke-width: 1.2; }
+.bp-slash { stroke: var(--vscode-icon-foreground, var(--vscode-foreground)); stroke-width: 1.2; stroke-linecap: round; }
 .sep { width: 1px; height: 18px; margin: 0 5px; background: var(--border); flex: none; }
 .link {
   display: inline-flex;

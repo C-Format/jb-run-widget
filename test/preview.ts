@@ -94,7 +94,12 @@ const themeDir = fs.existsSync(extensionsDir) ? fs.readdirSync(extensionsDir).fi
 const themeFile = themeDir ? path.join(extensionsDir, themeDir, 'themes/pycharm-dark-theme.json') : '';
 const theme = themeFile && fs.existsSync(themeFile) ? parse(fs.readFileSync(themeFile, 'utf8'), [], { allowTrailingComma: true }) : { colors: {} };
 if (!themeFile) console.warn('PyCharm Dark theme not found: the pages have no theme colors');
-const vars = Object.entries<string>(theme.colors ?? {}).map(([k, v]) => `--vscode-${k.replace(/\./g, '-')}: ${v};`).join('\n');
+/** VS Code's dark defaults of colors a theme may leave out (VS Code fills them in, the stand has to). */
+const DEFAULT_COLORS: Record<string, string> = {
+  foreground: '#cccccc', 'icon.foreground': '#c5c5c5', descriptionForeground: '#ccccccb3', 'inputOption.activeBackground': '#007fd466',
+  'toolbar.hoverBackground': '#5a5d5e50', 'debugIcon.breakpointForeground': '#e51400', 'textLink.foreground': '#3794ff',
+};
+const vars = Object.entries<string>({ ...DEFAULT_COLORS, ...theme.colors }).map(([k, v]) => `--vscode-${k.replace(/\./g, '-')}: ${v};`).join('\n');
 
 const HELPERS = `
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -278,7 +283,10 @@ ${script ? `<script>${script}</script>` : ''}
 
 const out = (text: string): Chunk => ({ text, cat: 'out' });
 const err = (text: string): Chunk => ({ text, cat: 'err' });
+/** The first line of a tab: the command (src/shared/commandLine.ts). */
+const cmd = (text: string): Chunk => ({ text: `${text}\n`, cat: 'info' });
 const uvicorn = (port: number): Chunk[] => [
+  cmd(`${folder}/.venv/bin/python -m uvicorn app.asgi:app --reload --port ${port}`),
   err(`INFO:     Will watch for changes in these directories: ['${folder}']\n`),
   err(`INFO:     Uvicorn running on http://127.0.0.1:${port} (Press CTRL+C to quit)\n`),
   err('INFO:     Started reloader process [74712] using StatReload\nINFO:     Started server process [74714]\nINFO:     Waiting for application startup.\n'),
@@ -295,20 +303,40 @@ windowPage('window-run', 'run', {
     { id: 'r2', title: 'Run (1)', kind: 'fastapi', type: 'debugpy', running: true, paused: false },
     { id: 'r3', title: 'web: dev', kind: 'npm', type: 'node', running: false, paused: false },
   ],
-  content: { r1: uvicorn(8000), r2: uvicorn(8001), r3: [out('\n  VITE v5.4.2  ready in 312 ms\n\n  ➜  Local:   http://localhost:5173/\n'), { text: '\nProcess finished with exit code 0\n', cat: 'info' }] },
+  content: { r1: uvicorn(8000), r2: uvicorn(8001), r3: [cmd('/opt/homebrew/bin/npm run dev'), out('\n> web@0.1.0 dev\n> vite\n\n  VITE v5.4.2  ready in 312 ms\n\n  ➜  Local:   http://localhost:5173/\n'), { text: '\nProcess finished with exit code 0\n', cat: 'info' }] },
+  muted: false,
 });
 windowPage('window-debug', 'debug', {
   type: 'init', mode: 'debug', active: 'd1',
   tabs: [{ id: 'd1', title: 'Admin', kind: 'django', type: 'debugpy', running: true, paused: true }],
-  content: { d1: [{ text: 'debugpy listening on 127.0.0.1:54382\n', cat: 'info' }, err('Watching for file changes with StatReloader\n'),
+  content: { d1: [cmd(`${folder}/.venv/bin/python ${folder}/manage.py runserver 0.0.0.0:8000`), err('Watching for file changes with StatReloader\n'),
     out('Performing system checks...\n\nSystem check identified no issues (0 silenced).\nNovember 15, 2026 - 18:53:15\nDjango version 4.2.16, using settings \'portal.settings\'\n')] },
+  muted: true,
 });
-windowPage('window-empty', 'run', { type: 'init', mode: 'run', tabs: [], content: {} });
+windowPage('window-empty', 'run', { type: 'init', mode: 'run', tabs: [], content: {}, muted: false });
+// View Breakpoints and Mute Breakpoints: what they send, and the pressed Mute once the extension says so.
+windowPage('window-debug-interact', 'debug', {
+  type: 'init', mode: 'debug', active: 'd1',
+  tabs: [{ id: 'd1', title: 'Admin', kind: 'django', type: 'debugpy', running: true, paused: false }],
+  content: { d1: [cmd('/usr/bin/python3 manage.py runserver')] },
+  muted: false,
+}, `setTimeout(() => {
+  const click = (el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  const mute = document.getElementById('muteBreakpoints');
+  const before = mute.classList.contains('on');
+  click(document.getElementById('viewBreakpoints'));
+  click(mute);
+  window.postMessage({ type: 'muted', muted: true }, '*');
+  setTimeout(() => {
+    document.getElementById('out').textContent = JSON.stringify({ sent: sent.filter((m) => m.type !== 'ready').map((m) => m.type), before, after: mute.classList.contains('on') });
+  }, 50);
+}, 300);`);
 // ⌘F, "INFO": every match lit, the current one apart, "1 of N".
 windowPage('window-find', 'run', {
   type: 'init', mode: 'run', active: 'r1',
   tabs: [{ id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false }],
   content: { r1: uvicorn(8000) },
+  muted: false,
 }, `setTimeout(() => {
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true }));
   const input = document.getElementById('findInput');
@@ -322,6 +350,7 @@ windowPage('window-interact', 'run', {
   type: 'init', mode: 'run', active: 'r1',
   tabs: [{ id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false }],
   content: { r1: uvicorn(8000) },
+  muted: false,
 }, `setTimeout(() => {
   const click = (el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   click([...document.querySelectorAll('a.link')].find((a) => a.dataset.url));

@@ -2,23 +2,19 @@
 // JetBrains has it, is closed to extensions), plus the picker behind it.
 import * as vscode from 'vscode';
 import type { Runner } from './runner';
-import { canRun, type Kind } from './shared/types';
+import { statusIcon, typeIcon } from './shared/icons';
+import { canRun } from './shared/types';
 import type { ConfigStore, RunConfig } from './store';
 
-/** Codicons for the status bar and the picker (the dialog has the colored brand icons). */
-const KIND_ICON: Record<Kind, string> = {
-  python: 'python', fastapi: 'zap', django: 'python', flask: 'python', pytest: 'beaker', pyremote: 'plug',
-  node: 'json', npm: 'package', browser: 'globe', nodeattach: 'plug',
-  cargo: 'tools', gobuild: 'play-circle', gotest: 'beaker', java: 'coffee', jvmremote: 'plug',
-  compound: 'layers', other: 'debug-alt',
-};
 const GREEN = new vscode.ThemeColor('debugIcon.startForeground');
 const RED = new vscode.ThemeColor('debugIcon.stopForeground');
 
-export function kindIcon(c: RunConfig): string {
-  if (c.kind === 'other' && c.config.request === 'attach') return 'plug';
-  return KIND_ICON[c.kind];
+/** The icon of a configuration in the status bar: one color there, so a monochrome one (src/shared/icons.ts). */
+function kindIcon(c: RunConfig): string {
+  return statusIcon(c.kind, String(c.config.type ?? ''), c.config.request === 'attach');
 }
+
+type Item = vscode.QuickPickItem & { config?: RunConfig; edit?: boolean };
 
 const runnable = (c: RunConfig) => canRun(c.config, c.section);
 
@@ -41,7 +37,7 @@ export class RunWidget implements vscode.Disposable {
   private readonly stop: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly store: ConfigStore, private readonly runner: Runner) {
+  constructor(private readonly store: ConfigStore, private readonly runner: Runner, private readonly extensionUri: vscode.Uri) {
     // Right side, high priority: the leftmost group of the right side, next to the editor status.
     const item = (id: string, priority: number) => vscode.window.createStatusBarItem(id, vscode.StatusBarAlignment.Right, priority);
     this.selector = item('jbRunWidget.selector', 10_004);
@@ -105,38 +101,27 @@ export class RunWidget implements vscode.Disposable {
     else this.stop.hide();
   }
 
+  /** The icon of a configuration in the list: its brand icon in color, as in the dialog. */
+  private listIcon(c: RunConfig): vscode.Uri | vscode.ThemeIcon {
+    const icon = typeIcon(c.kind, String(c.config.type ?? ''), c.config.request === 'attach');
+    return 'svg' in icon ? vscode.Uri.joinPath(this.extensionUri, 'resources', 'types', `${icon.svg}.svg`) : new vscode.ThemeIcon(icon.codicon);
+  }
+
+  /** For tests: the status bar and the list. */
+  snapshot(): { selector: string; items: { label: string; icon?: string }[] } {
+    const icon = (i: Item['iconPath']) => (i instanceof vscode.ThemeIcon ? `$(${i.id})` : i instanceof vscode.Uri ? i.path.split('/').slice(-3).join('/') : undefined);
+    return { selector: this.selector.text, items: this.items().map((i) => ({ label: i.label, icon: icon(i.iconPath) })) };
+  }
+
+  private readonly runBtn = { iconPath: new vscode.ThemeIcon('play', GREEN), tooltip: 'Run' };
+  private readonly debugBtn = { iconPath: new vscode.ThemeIcon('debug-alt', GREEN), tooltip: 'Debug' };
+  private readonly saveBtn = { iconPath: new vscode.ThemeIcon('save'), tooltip: 'Save Configuration' };
+
   /** JetBrains' configuration popup: pick to select; the item buttons run or debug right away. */
   async pick(action?: 'run' | 'debug'): Promise<Picked | 'edit' | undefined> {
-    type Item = vscode.QuickPickItem & { config?: RunConfig; edit?: boolean };
-    const runBtn = { iconPath: new vscode.ThemeIcon('play', GREEN), tooltip: 'Run' };
-    const debugBtn = { iconPath: new vscode.ThemeIcon('debug-alt', GREEN), tooltip: 'Debug' };
-    const saveBtn = { iconPath: new vscode.ThemeIcon('save'), tooltip: 'Save Configuration' };
+    const { runBtn, saveBtn } = this;
     const selected = this.store.selected;
-    const items: Item[] = [];
-    let lastFolder: string | undefined;
-    let temporary = false;
-    const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
-    for (const c of this.store.configs) {
-      if ((c.config.presentation as { hidden?: boolean } | undefined)?.hidden) continue;
-      // The temporary ones (⌃⇧R) last, as JetBrains lists them.
-      if (c.temporary && !temporary) {
-        items.push({ label: 'Temporary', kind: vscode.QuickPickItemKind.Separator });
-        temporary = true;
-      } else if (!c.temporary && multiRoot && c.folderPath !== lastFolder) {
-        items.push({ label: c.folder?.name ?? 'Workspace', kind: vscode.QuickPickItemKind.Separator });
-        lastFolder = c.folderPath;
-      }
-      const running = this.runner.isRunning(c);
-      items.push({
-        label: `$(${kindIcon(c)}) ${c.name}`,
-        description: [c === selected ? 'current' : '', running ? (this.runner.modeOf(c) === 'debug' ? '● debugging' : '● running') : '']
-          .filter(Boolean).join(' · '),
-        config: c,
-        buttons: [...(action ? [] : runnable(c) ? [runBtn, debugBtn] : [debugBtn]), ...(c.temporary ? [saveBtn] : [])],
-      });
-    }
-    items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
-    items.push({ label: '$(gear) Edit Configurations…', edit: true });
+    const items = this.items(action);
 
     const qp = vscode.window.createQuickPick<Item>();
     qp.items = items;
@@ -159,6 +144,38 @@ export class RunWidget implements vscode.Disposable {
       });
       qp.show();
     });
+  }
+
+  private items(action?: 'run' | 'debug'): Item[] {
+    const { runBtn, debugBtn, saveBtn } = this;
+    const selected = this.store.selected;
+    const items: Item[] = [];
+    let lastFolder: string | undefined;
+    let temporary = false;
+    const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+    for (const c of this.store.configs) {
+      if ((c.config.presentation as { hidden?: boolean } | undefined)?.hidden) continue;
+      // The temporary ones (⌃⇧R) last, as JetBrains lists them.
+      if (c.temporary && !temporary) {
+        items.push({ label: 'Temporary', kind: vscode.QuickPickItemKind.Separator });
+        temporary = true;
+      } else if (!c.temporary && multiRoot && c.folderPath !== lastFolder) {
+        items.push({ label: c.folder?.name ?? 'Workspace', kind: vscode.QuickPickItemKind.Separator });
+        lastFolder = c.folderPath;
+      }
+      const running = this.runner.isRunning(c);
+      items.push({
+        label: c.name,
+        iconPath: this.listIcon(c),
+        description: [c === selected ? 'current' : '', running ? (this.runner.modeOf(c) === 'debug' ? '● debugging' : '● running') : '']
+          .filter(Boolean).join(' · '),
+        config: c,
+        buttons: [...(action ? [] : runnable(c) ? [runBtn, debugBtn] : [debugBtn]), ...(c.temporary ? [saveBtn] : [])],
+      });
+    }
+    items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
+    items.push({ label: 'Edit Configurations…', iconPath: new vscode.ThemeIcon('gear'), edit: true });
+    return items;
   }
 
   dispose(): void {

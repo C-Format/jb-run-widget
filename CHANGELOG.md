@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0
+
+- The **Run and Debug windows** start with the command line, as JetBrains IDEs do: the interpreter and the script or module for Python, node or npm with its full path, the Cargo command, and so on.
+- The Debug window has **View Breakpoints** and **Mute Breakpoints**.
+- **Icons of the types** in the widget: the status bar shows the icon of the configuration's type (Python, FastAPI, Django, Flask, pytest, Node.js, npm, JavaScript, Cargo, Go), and the list shows them in color, as the dialog does.
+
 ## 0.7.0
 
 - **Compounds in turn**: the configurations of a compound can start one after another, each when the ones above it are ready: when a port is open, when the output has a text, or when it has finished. The status bar says what they wait for; if that configuration stops first, the rest isn't started and a message says why. Kept in the compound in launch.json (`waitFor`).

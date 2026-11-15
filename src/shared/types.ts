@@ -761,6 +761,18 @@ function cargoArgsOf(c: LaunchConfig): string[] {
 
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
+/** The Command of the form, as RustRover writes it: `run --bin app -- arguments`. */
+export function cargoCommand(c: LaunchConfig): string {
+  let [sub = 'build', ...flags] = cargoArgsOf(c);
+  if (sub === 'build') sub = 'run';
+  if (TEST_LIKE.includes(sub)) flags = flags.filter((f) => f !== '--no-run');
+  let program = argList(c.args);
+  // A test name filter goes before the `--`, as on the cargo command line.
+  const filter = TEST_LIKE.includes(sub) && program[0] && !program[0].startsWith('-') ? [program[0]] : [];
+  program = program.slice(filter.length);
+  return joinArgs([sub, ...flags, ...filter, ...(program.length ? ['--', ...program] : [])]);
+}
+
 const cargo: TypeDef = {
   kind: 'cargo',
   label: 'Cargo',
@@ -783,15 +795,8 @@ const cargo: TypeDef = {
     ],
   }],
   read: (c, ctx) => {
-    let [sub = 'build', ...flags] = cargoArgsOf(c);
-    if (sub === 'build') sub = 'run';
-    if (TEST_LIKE.includes(sub)) flags = flags.filter((f) => f !== '--no-run');
-    let program = argList(c.args);
-    // A test name filter goes before the `--`, as on the cargo command line.
-    const filter = TEST_LIKE.includes(sub) && program[0] && !program[0].startsWith('-') ? [program[0]] : [];
-    program = program.slice(filter.length);
     return {
-      command: joinArgs([sub, ...flags, ...filter, ...(program.length ? ['--', ...program] : [])]),
+      command: cargoCommand(c),
       cwd: showPath(c.cwd, ctx),
       env: envRows(c.env).filter(([k]) => k !== 'RUST_BACKTRACE'),
       backtrace: text(env(c, 'RUST_BACKTRACE')),

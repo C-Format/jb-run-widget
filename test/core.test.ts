@@ -6,8 +6,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { applyChanges, minimalEdit, readLaunch } from '../src/launchFile';
 import { AnsiParser, findLinks } from '../src/shared/ansi';
+import { commandLine } from '../src/shared/commandLine';
 import { compoundMembers, endedBeforeReady, inTurn, outputHas, portNumber, waitingFor, waves, writeCompound } from '../src/shared/compound';
 import { contextConfiguration, entryPoints } from '../src/shared/context';
+import { statusIcon, TYPE_ICONS, typeIcon } from '../src/shared/icons';
 import { type FileSystem, validateConfiguration } from '../src/shared/validate';
 import { describeInterpreter, findInterpreters, resolveInterpreter } from '../src/python';
 import {
@@ -730,6 +732,65 @@ assert.equal(edit('jvmremote', jr, { port: '' }).port, 5005);
   // The text to wait for, the program's colors aside.
   assert.equal(outputHas('\x1b[32mINFO\x1b[0m:     Application startup \x1b[1mcomplete\x1b[0m.\n', 'INFO:     Application startup complete'), true);
   assert.equal(outputHas('Application startup', 'Application startup complete'), false);
+}
+
+// ---------------------------------------------------------------- icons of types (src/shared/icons.ts)
+{
+  const icons = JSON.parse(fs.readFileSync('package.json', 'utf8')).contributes.icons as Record<string, { default: { fontCharacter: string } }>;
+  for (const name of TYPE_ICONS) assert.ok(fs.existsSync(`resources/types/${name}.svg`), `resources/types/${name}.svg`);
+  // The font is built from a glyph for every icon package.json contributes, each at a code point of its own.
+  for (const id of Object.keys(icons)) assert.ok(fs.existsSync(`resources/glyphs/${id.replace(/^jbrw-/, '')}.svg`), id);
+  assert.equal(new Set(Object.values(icons).map((i) => i.default.fontCharacter)).size, Object.keys(icons).length);
+  // Every type has its icon in the status bar: ours from the font, or a codicon.
+  for (const kind of [...TYPES.map((t) => t.kind), 'compound', 'other'] as Kind[]) {
+    const id = statusIcon(kind);
+    assert.ok(!id.startsWith('jbrw-') || id in icons, `${kind}: ${id}`);
+  }
+  assert.equal(statusIcon('fastapi'), 'jbrw-fastapi');
+  assert.equal(statusIcon('pyremote'), 'jbrw-python');
+  assert.equal(statusIcon('other', 'pwa-node'), 'jbrw-node');
+  assert.equal(statusIcon('other', 'cppdbg', true), 'plug');
+  assert.deepEqual(typeIcon('compound'), { codicon: 'layers' });
+  assert.deepEqual(typeIcon('other', 'msedge'), { codicon: 'globe' });
+}
+
+// ---------------------------------------------------------------- the first line of a tab: the command (src/shared/commandLine.ts)
+{
+  const onPath: Record<string, string> = { node: '/usr/local/bin/node', npm: '/opt/homebrew/bin/npm', cargo: '/Users/me/.cargo/bin/cargo', go: '/usr/local/go/bin/go' };
+  const which = (n: string) => onPath[n];
+  const py = '/Users/me/Backend/.venv/bin/python';
+  // FastAPI as PyCharm prints it, from the resolved configuration: the Python Debugger fills in `python`.
+  assert.equal(commandLine({ type: 'debugpy', request: 'launch', module: 'uvicorn', args: ['app.main:app', '--reload'], python: py }, { which }),
+    `${py} -m uvicorn app.main:app --reload`);
+  // Django: the interpreter options, the script and its arguments.
+  assert.equal(commandLine({ type: 'debugpy', request: 'launch', program: '/Users/me/shop/manage.py', args: ['runserver', '0.0.0.0:8000'], python: py, pythonArgs: ['-X', 'dev'] }),
+    `${py} -X dev /Users/me/shop/manage.py runserver 0.0.0.0:8000`);
+  // A path with a space is quoted; arguments written as a string stay as written.
+  assert.equal(commandLine({ type: 'debugpy', request: 'launch', program: '/Users/me/My App/run.py', args: '--port 1 "a b"', python: py }),
+    `${py} "/Users/me/My App/run.py" --port 1 "a b"`);
+  assert.equal(commandLine({ type: 'debugpy', request: 'launch', module: 'pytest' }, { which: () => '/usr/bin/python' }), '/usr/bin/python -m pytest');
+  // Node.js and npm, with the program from PATH, as JetBrains IDEs show it.
+  assert.equal(commandLine({ type: 'pwa-node', request: 'launch', program: '/w/app.js', runtimeArgs: ['--inspect-brk'], args: ['x'] }, { which }),
+    '/usr/local/bin/node --inspect-brk /w/app.js x');
+  assert.equal(commandLine({ type: 'node', request: 'launch', runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'] }, { which }), '/opt/homebrew/bin/npm run dev');
+  assert.equal(commandLine({ type: 'node', request: 'launch', runtimeExecutable: 'yarn', runtimeArgs: ['dev'] }, { which }), 'yarn dev', 'not on PATH: the name');
+  // Cargo as RustRover writes it, whatever CodeLLDB builds; a plain executable.
+  assert.equal(commandLine({ type: 'lldb', request: 'launch', cargo: { args: ['build', '--bin=core'], filter: { name: 'core', kind: 'bin' } }, args: ['--port', '7000'] }, { which }),
+    '/Users/me/.cargo/bin/cargo run --bin=core -- --port 7000');
+  assert.equal(commandLine({ type: 'lldb', request: 'launch', program: '/w/target/debug/core', args: ['-v'] }), '/w/target/debug/core -v');
+  // Go: a package, a test, a test file.
+  assert.equal(commandLine({ type: 'go', request: 'launch', mode: 'auto', program: '/w/cmd/server', args: ['-p', '1'] }, { which }), '/usr/local/go/bin/go run /w/cmd/server -p 1');
+  assert.equal(commandLine({ type: 'go', request: 'launch', mode: 'test', program: '/w/pkg', args: ['-test.run', '^TestX$'] }, { which }),
+    '/usr/local/go/bin/go test /w/pkg -test.run ^TestX$');
+  assert.equal(commandLine({ type: 'go', request: 'launch', program: '/w/pkg/x_test.go' }), 'go test /w/pkg/x_test.go');
+  // Java, with the class path the Java Debugger resolved.
+  assert.equal(commandLine({ type: 'java', request: 'launch', mainClass: 'app.Main', vmArgs: '-Xmx1g', classPaths: ['$Auto', '/w/bin', '/w/lib/a.jar'], javaExec: '/jdk/bin/java' }),
+    '/jdk/bin/java -Xmx1g -cp /w/bin:/w/lib/a.jar app.Main');
+  // Nothing to show: attaching, a browser, a debugger it doesn't know.
+  assert.equal(commandLine({ type: 'debugpy', request: 'attach', connect: { port: 5678 } }), undefined);
+  assert.equal(commandLine({ type: 'node', request: 'launch' }), undefined);
+  assert.equal(commandLine({ type: 'chrome', request: 'launch', url: 'http://localhost:8080' }), undefined);
+  assert.equal(commandLine({ type: 'php', request: 'launch', program: '/w/index.php' }), undefined);
 }
 
 // ---------------------------------------------------------------- Python interpreters (src/python.ts), with fake ones

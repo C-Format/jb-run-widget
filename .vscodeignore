@@ -13,3 +13,4 @@
 !resources/debug-*.svg
 !resources/stop-*.svg
 !resources/*-window.svg
+!resources/types/*.svg
