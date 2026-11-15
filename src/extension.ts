@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { detectInWorkspace } from './detect';
 import { ConfigurationsDialog } from './dialog';
+import { JetBrainsImport } from './jetbrains';
 import { type Mode, Runner } from './runner';
 import { ConfigStore } from './store';
 import { RunWidget } from './widget';
@@ -10,6 +11,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   const runner = new Runner(store);
   const widget = new RunWidget(store, runner);
   const dialog = new ConfigurationsDialog(ctx, store, runner);
+  const jetbrains = new JetBrainsImport(store, ctx.workspaceState);
   const cmd = (id: string, fn: (...args: any[]) => unknown) => vscode.commands.registerCommand(id, fn);
 
   /** `name`: a configuration to select first (a keybinding's "args"); editor title buttons pass a URI instead. */
@@ -32,7 +34,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   };
 
   ctx.subscriptions.push(
-    store, runner, widget, dialog,
+    store, runner, widget, dialog, jetbrains,
     vscode.window.registerCustomEditorProvider(ConfigurationsDialog.viewType, dialog.window.provider, {
       webviewOptions: { retainContextWhenHidden: true },
       supportsMultipleEditorsPerDocument: false,
@@ -59,6 +61,8 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
     }),
   );
   await store.reload();
+  // The configurations of JetBrains IDEs come over by themselves.
+  void jetbrains.run();
 }
 
 export function deactivate(): void {}

@@ -66,6 +66,12 @@ Check what to add. What launch.json already has is marked and isn't added twice.
 
 When launch.json has no configurations yet, the dialog looks for them by itself when it opens.
 
+## Configurations from JetBrains IDEs
+
+Open a folder that has run configurations of PyCharm, WebStorm, RustRover, GoLand or IntelliJ IDEA (in `.idea` or `.run`), and they are added to launch.json by themselves, named like **FastAPI Run (from JB)**: Python, FastAPI, Django Server, Flask Server, pytest, npm, Node.js, JavaScript Debug, Attach to Node.js, Cargo, Go Build, Go Test, Application, Remote JVM Debug and compounds of them. The interpreter, environment variables and working directory come along.
+
+Each configuration comes over once. Remove it here and it stays removed. Configurations you add in the IDE later come over too; changes made there to the ones already here don't. Ones without a counterpart (Docker, Shell Script and the like) are skipped, as is anything launch.json already runs the same way. The `jbRunWidget.importFromJetBrains` setting turns this off.
+
 ## Keyboard
 
 | | macOS | Windows and Linux |

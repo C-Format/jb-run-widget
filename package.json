@@ -2,7 +2,7 @@
   "name": "jb-run-widget",
   "displayName": "JB Run Widget",
   "description": "JetBrains-style Run widget (configuration, Run, Debug, Stop) and Run/Debug Configurations dialog with forms for Python, FastAPI, Django, Flask, pytest, Node.js, npm, Cargo, Go and Java, on top of launch.json.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "DrFormat",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -75,6 +75,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show Run, Debug and Stop buttons at the top right of editors."
+        },
+        "jbRunWidget.importFromJetBrains": {
+          "type": "boolean",
+          "default": true,
+          "description": "Add the run configurations of JetBrains IDEs (.idea and .run folders) to launch.json, named \"… (from JB)\". Each one is added once: removing it here doesn't bring it back, and later changes made in the IDE aren't carried over."
         }
       }
     },

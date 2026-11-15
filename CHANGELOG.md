@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- **Configurations from JetBrains IDEs** come into launch.json by themselves when a folder is opened, named "… (from JB)": the run configurations of PyCharm, WebStorm, RustRover, GoLand and IntelliJ IDEA in `.idea` and `.run` (Python, FastAPI, Django, Flask, pytest, npm, Node.js, JavaScript Debug, Cargo, Go, Java and compounds), with their interpreter, environment and working directory. Each comes over once: removed ones stay removed, later changes made in the IDE aren't carried over, new ones are. The rest is skipped. Setting: `jbRunWidget.importFromJetBrains`.
+
 ## 0.3.0
 
 - **Find Configurations in Project…** (the wand button in the dialog, or the command palette): npm scripts of every package.json, FastAPI, Flask and Django apps, pytest, Cargo binaries and Go main packages, ready to add with a click, and a Compound of them to start them all at once. Each Python app runs in the folder of its project with that project's virtual environment. What launch.json already has is marked. With no configurations yet, the dialog looks by itself.

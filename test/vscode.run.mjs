@@ -37,6 +37,8 @@ function makeWorkspace(dir) {
   write('core/Cargo.toml', '[package]\nname = "core"\nversion = "0.1.0"\n');
   write('core/src/main.rs', 'fn main() {}\n');
   write('cmd/server/main.go', 'package main\n\nfunc main() {}\n');
+  // Run configurations of PyCharm / WebStorm, to come over by themselves (see vscode.itest.cjs).
+  write('.idea/workspace.xml', jetbrainsWorkspace(''));
   write('quick.js', "console.log('quick done');\n");
   write('long.js', "setInterval(() => {}, 1000);\nconsole.log('long started');\n");
   write('quick.py', "print('python done')\n");
@@ -55,6 +57,44 @@ function makeWorkspace(dir) {
     ],
   }, null, 2));
   return dir;
+}
+
+/**
+ * .idea/workspace.xml with a FastAPI app, an npm script, one launch.json has already (npm: quick), a
+ * Docker one (no counterpart) and a compound of them. `more`: configurations added later.
+ */
+export function jetbrainsWorkspace(more) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="RunManager">
+    <configuration name="Run" type="Python.FastAPI">
+      <option name="additionalOptions" value="--reload" />
+      <option name="file" value="$PROJECT_DIR$/backend/app/main.py" />
+      <option name="SDK_HOME" value="$PROJECT_DIR$/backend/.venv/bin/python" />
+      <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/backend" />
+      <option name="IS_MODULE_SDK" value="false" />
+      <option name="ADD_CONTENT_ROOTS" value="false" />
+      <method v="2" />
+    </configuration>
+    <configuration name="dev" type="js.build_tools.npm">
+      <package-json value="$PROJECT_DIR$/web/package.json" />
+      <command value="run" />
+      <scripts><script value="dev" /></scripts>
+    </configuration>
+    <configuration name="quick" type="js.build_tools.npm">
+      <package-json value="$PROJECT_DIR$/package.json" />
+      <command value="run" />
+      <scripts><script value="quick" /></scripts>
+    </configuration>
+    <configuration name="Docker" type="docker-deploy" factoryName="dockerfile" />
+    <configuration name="All" type="CompoundRunConfigurationType">
+      <toRun name="Run" type="Python.FastAPI" />
+      <toRun name="dev" type="js.build_tools.npm" />
+      <toRun name="Docker" type="docker-deploy" />
+    </configuration>${more}
+  </component>
+</project>
+`;
 }
 
 // Started from a VS Code terminal or extension these would make Code run as plain Node / talk to that VS Code.

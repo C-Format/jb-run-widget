@@ -11,7 +11,9 @@ import {
   pythonFromConfig, pythonToConfig, splitArgs, storePath, uniqueName,
 } from '../src/shared/forms';
 import { detectConfigurations, signature } from '../src/shared/detect';
+import { convertJb, jbConfigurations, type JbContext, jbImportName, jbKey } from '../src/shared/jetbrains';
 import { canRun, type Ctx, type Kind, kindOf, MENU, TYPES, typeDef, type Values } from '../src/shared/types';
+import { parseXml } from '../src/shared/xml';
 
 const F = '/Users/me/Backend';
 
@@ -373,6 +375,196 @@ assert.equal(def('jvmremote').sections[0].fields.find((f) => f.id === 'jvmArgs')
 assert.equal(edit('node', nd, { args: '--name "a b"   c' }).args, '--name "a b"   c');
 assert.deepEqual(edit('pyremote', pr, { port: '' }).connect, { host: 'localhost', port: 5678 });
 assert.equal(edit('jvmremote', jr, { port: '' }).port, 5005);
+
+// ---------------------------------------------------------------- JetBrains run configurations (src/shared/jetbrains.ts)
+{
+  const doc = parseXml('<?xml version="1.0"?><a x="&quot;q&quot; &amp; &#10;&#x41;"><b/><!-- <d/> --><c y=\'1\'>text</c><e z="2"></a>');
+  const a = doc.children[0];
+  assert.deepEqual([a.tag, a.attrs.x, a.children.map((e) => e.tag), a.children[1].attrs.y], ['a', '"q" & \nA', ['b', 'c', 'e'], '1'], 'XML: entities, comments, unclosed');
+
+  const W = '/w/Shop';
+  // As in the user's .idea/workspace.xml (SalePortal: FastAPI, twice; ForgeVis: Cargo), with other values.
+  const workspaceXml = `<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ChangeListManager"><list default="true" id="1" name="Changes" comment="" /></component>
+  <component name="RunManager" selected="Python.FastAPI.Run">
+    <configuration name="Run" type="Python.FastAPI">
+      <option name="additionalOptions" value="--host 0.0.0.0 --reload" />
+      <option name="file" value="$PROJECT_DIR$/app/main.py" />
+      <module name="Shop" />
+      <option name="ENV_FILES" value="" />
+      <option name="INTERPRETER_OPTIONS" value="" />
+      <option name="PARENT_ENVS" value="true" />
+      <envs><env name="DB_URL" value="postgres://localhost/shop" /></envs>
+      <option name="SDK_HOME" value="$PROJECT_DIR$/venv/bin/python" />
+      <option name="SDK_NAME" value="Python 3.11 (Shop)" />
+      <option name="WORKING_DIRECTORY" value="" />
+      <option name="IS_MODULE_SDK" value="false" />
+      <option name="ADD_CONTENT_ROOTS" value="true" />
+      <option name="ADD_SOURCE_ROOTS" value="true" />
+      <option name="DEBUG_JUST_MY_CODE" value="false" />
+      <EXTENSION ID="PythonCoverageRunConfigurationExtension" runner="coverage.py" />
+      <option name="RUN_TOOL" value="" />
+      <option name="launchJavascriptDebuger" value="false" />
+      <method v="2" />
+    </configuration>
+    <configuration name="Run" type="Python.FastAPI">
+      <option name="file" value="$PROJECT_DIR$/other.py" />
+    </configuration>
+    <configuration name="Run forgevis" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+      <option name="buildProfileId" value="dev" />
+      <option name="command" value="run --package forgevis --bin forgevis" />
+      <option name="workingDirectory" value="file://$PROJECT_DIR$" />
+      <envs />
+      <option name="emulateTerminal" value="true" />
+      <option name="channel" value="DEFAULT" />
+      <option name="backtrace" value="SHORT" />
+      <method v="2"><option name="CARGO.BUILD_TASK_PROVIDER" enabled="true" /></method>
+    </configuration>
+    <configuration name="Test forgevis" type="CargoCommandRunConfiguration" factoryName="Cargo Command">
+      <option name="command" value="test --workspace" />
+      <option name="workingDirectory" value="file://$PROJECT_DIR$" />
+    </configuration>
+    <configuration name="dev" type="js.build_tools.npm" nameIsGenerated="true">
+      <package-json value="$PROJECT_DIR$/web/package.json" />
+      <command value="run" />
+      <scripts><script value="dev" /></scripts>
+      <node-interpreter value="project" />
+      <envs />
+      <method v="2" />
+    </configuration>
+    <configuration name="seed" type="PythonConfigurationType" factoryName="Python" temporary="true">
+      <option name="SCRIPT_NAME" value="$PROJECT_DIR$/seed.py" />
+    </configuration>
+    <configuration default="true" type="PythonConfigurationType" factoryName="Python">
+      <option name="SCRIPT_NAME" value="" />
+    </configuration>
+    <configuration name="migrate" type="PythonConfigurationType" factoryName="Python">
+      <option name="SCRIPT_NAME" value="alembic" />
+      <option name="MODULE_MODE" value="true" />
+      <option name="PARAMETERS" value="upgrade head" />
+      <option name="SDK_HOME" value="$PROJECT_DIR$/gone/bin/python" />
+      <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/db" />
+    </configuration>
+    <configuration name="Docker" type="docker-deploy" factoryName="dockerfile" server-name="Docker" />
+    <configuration name="All" type="CompoundRunConfigurationType">
+      <toRun name="Run" type="Python.FastAPI" />
+      <toRun name="dev" type="js.build_tools.npm" />
+      <toRun name="Docker" type="docker-deploy" />
+      <method v="2" />
+    </configuration>
+    <list><item itemvalue="Python.FastAPI.Run" /></list>
+  </component>
+</project>`;
+  const shared = `<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Billing" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="com.shop.Billing" />
+    <module name="billing" />
+    <option name="VM_PARAMETERS" value="-Xmx512m" />
+    <method v="2"><option name="Make" enabled="true" /></method>
+  </configuration>
+  <configuration name="server" type="NodeJSConfigurationType" path-to-js-file="src/server.js" working-dir="$PROJECT_DIR$/api" node-parameters="--inspect" application-parameters="--port 3000">
+    <envs><env name="NODE_ENV" value="dev" /></envs>
+  </configuration>
+  <configuration name="Front" type="JavascriptDebugType" uri="http://localhost:5173" />
+  <configuration name="JVM" type="Remote">
+    <option name="HOST" value="box" />
+    <option name="PORT" value="5006" />
+    <option name="SERVER_MODE" value="false" />
+  </configuration>
+  <configuration name="Listen" type="Remote"><option name="PORT" value="5007" /><option name="SERVER_MODE" value="true" /></configuration>
+  <configuration name="go build server" type="GoApplicationRunConfiguration" factoryName="Go Application">
+    <module name="shop" />
+    <working_directory value="$PROJECT_DIR$" />
+    <kind value="PACKAGE" />
+    <package value="shop/cmd/server" />
+    <directory value="$PROJECT_DIR$/cmd/server" />
+    <filePath value="$PROJECT_DIR$/cmd/server/main.go" />
+    <parameters value="--port 8080" />
+  </configuration>
+  <configuration name="pytest in tests" type="tests" factoryName="py.test">
+    <option name="_new_keywords" value="&quot;smoke&quot;" />
+    <option name="_new_parameters" value="&quot;&quot;" />
+    <option name="_new_additionalArguments" value="&quot;-x&quot;" />
+    <option name="_new_target" value="&quot;$PROJECT_DIR$/tests&quot;" />
+    <option name="_new_targetType" value="&quot;PATH&quot;" />
+  </configuration>
+  <configuration name="Unittests" type="tests" factoryName="Unittests"><option name="_new_targetType" value="&quot;PATH&quot;" /></configuration>
+  <configuration name="shop" type="Python.DjangoServer" factoryName="Django server">
+    <option name="host" value="0.0.0.0" />
+    <option name="port" value="8000" />
+    <option name="runNoReload" value="true" />
+  </configuration>
+  <configuration name="hooks" type="Python.FlaskServer">
+    <option name="target" value="$PROJECT_DIR$/hooks/app.py" />
+    <option name="targetType" value="PATH" />
+    <option name="flaskDebug" value="true" />
+  </configuration>
+</component>`;
+  const configs = jbConfigurations([workspaceXml, shared]);
+  assert.deepEqual(configs.map((c) => c.name), ['Run', 'Run forgevis', 'Test forgevis', 'dev', 'migrate', 'Docker', 'All', 'Billing',
+    'server', 'Front', 'JVM', 'Listen', 'go build server', 'pytest in tests', 'Unittests', 'shop', 'hooks'], 'no templates, temporary ones or repeats');
+  const jctx: JbContext = {
+    folder: W, home: '/Users/me',
+    read: (p) => (p === `${W}/app/main.py` ? 'from fastapi import FastAPI\napi = FastAPI()\n' : undefined),
+    exists: (p) => [`${W}/venv/bin/python`, `${W}/manage.py`].includes(p),
+  };
+  const conv = Object.fromEntries(configs.map((c) => [c.name, convertJb(c, jctx)]));
+  const cfg = (name: string) => conv[name]?.config;
+  assert.deepEqual(cfg('Run'), {
+    name: 'FastAPI Run (from JB)', type: 'debugpy', request: 'launch', module: 'uvicorn', args: ['app.main:api', '--host', '0.0.0.0', '--reload'],
+    python: '${workspaceFolder}/venv/bin/python', env: { DB_URL: 'postgres://localhost/shop', PYTHONPATH: '${workspaceFolder}' }, justMyCode: false, jinja: true,
+  }, 'FastAPI: the app found in its file, the venv, content roots on PYTHONPATH');
+  assert.deepEqual(cfg('Run forgevis'), {
+    name: 'Cargo Run forgevis (from JB)', type: 'lldb', request: 'launch',
+    cargo: { args: ['build', '--package', 'forgevis', '--bin', 'forgevis'], filter: { name: 'forgevis', kind: 'bin' } },
+    cwd: '${workspaceFolder}', sourceLanguages: ['rust'], env: { RUST_BACKTRACE: '1' },
+  }, 'Cargo: RustRover\'s command is the form\'s Command');
+  assert.equal(conv['Test forgevis'], undefined, 'cargo test of the whole workspace: several executables, the debugger runs one');
+  assert.deepEqual(cfg('dev'), {
+    name: 'npm dev (from JB)', type: 'node', request: 'launch', runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'],
+    cwd: '${workspaceFolder}/web', console: 'integratedTerminal', skipFiles: ['<node_internals>/**'],
+  });
+  assert.deepEqual(cfg('migrate'), {
+    name: 'Python migrate (from JB)', type: 'debugpy', request: 'launch', module: 'alembic', args: ['upgrade', 'head'],
+    console: 'integratedTerminal', cwd: '${workspaceFolder}/db',
+  }, 'a module; the interpreter that is gone is left out');
+  assert.equal(conv.Docker, undefined);
+  assert.deepEqual(conv.All, {
+    kind: 'compound', name: 'Compound All (from JB)', section: 'compounds', config: { name: 'Compound All (from JB)', configurations: [] },
+    members: [jbKey({ type: 'Python.FastAPI', name: 'Run' }), jbKey({ type: 'js.build_tools.npm', name: 'dev' }), jbKey({ type: 'docker-deploy', name: 'Docker' })],
+  });
+  assert.deepEqual(cfg('Billing'), { name: 'Application Billing (from JB)', type: 'java', request: 'launch', mainClass: 'com.shop.Billing', projectName: 'billing', vmArgs: '-Xmx512m' });
+  assert.deepEqual(cfg('server'), {
+    name: 'Node.js server (from JB)', type: 'node', request: 'launch', program: '${workspaceFolder}/api/src/server.js', runtimeArgs: ['--inspect'],
+    args: ['--port', '3000'], cwd: '${workspaceFolder}/api', env: { NODE_ENV: 'dev' }, skipFiles: ['<node_internals>/**'],
+  });
+  assert.deepEqual(cfg('Front'), { name: 'JavaScript Debug Front (from JB)', type: 'chrome', request: 'launch', url: 'http://localhost:5173', webRoot: '${workspaceFolder}' });
+  assert.deepEqual(cfg('JVM'), { name: 'Remote JVM Debug JVM (from JB)', type: 'java', request: 'attach', hostName: 'box', port: 5006 });
+  assert.equal(conv.Listen, undefined, 'a JVM debugger that listens has no counterpart');
+  assert.deepEqual(cfg('go build server'), {
+    name: 'go build server (from JB)', type: 'go', request: 'launch', mode: 'auto', program: '${workspaceFolder}/cmd/server', args: ['--port', '8080'],
+  });
+  assert.deepEqual(cfg('pytest in tests'), {
+    name: 'pytest in tests (from JB)', type: 'debugpy', request: 'launch', module: 'pytest', args: ['${workspaceFolder}/tests', '-k', 'smoke', '-x'],
+  });
+  assert.equal(conv.Unittests, undefined);
+  assert.deepEqual(cfg('shop'), {
+    name: 'Django Server shop (from JB)', type: 'debugpy', request: 'launch', program: '${workspaceFolder}/manage.py',
+    args: ['runserver', '0.0.0.0:8000', '--noreload'], django: true, autoStartBrowser: false,
+  });
+  assert.deepEqual(cfg('hooks'), {
+    name: 'Flask Server hooks (from JB)', type: 'debugpy', request: 'launch', module: 'flask', env: { FLASK_APP: 'hooks/app.py', FLASK_DEBUG: '1' },
+    args: ['run'], jinja: true, autoStartBrowser: false,
+  });
+  for (const [name, imp] of Object.entries(conv)) {
+    if (imp && imp.section === 'configurations') assert.equal(kindOf(imp.config), imp.kind, `${name} opens in the ${imp.kind} form`);
+  }
+  assert.equal(jbImportName('django', 'Django: shop'), 'Django: shop (from JB)');
+  assert.equal(jbImportName('gobuild', 'Google sync'), 'Go Build Google sync (from JB)', 'a whole word only');
+  assert.equal(jbImportName('node', 'node server'), 'node server (from JB)');
+  assert.equal(convertJb(configs.find((c) => c.name === 'shop')!, { ...jctx, exists: () => false }), undefined, 'Django without manage.py');
+}
 
 // ---------------------------------------------------------------- Python interpreters (src/python.ts), with fake ones
 async function interpreters(): Promise<void> {

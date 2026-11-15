@@ -39,6 +39,30 @@ exports.run = async () => {
     const commands = await vscode.commands.getCommands(true);
     check('the commands are registered', ['run', 'debug', 'stop', 'rerun', 'select', 'editConfigurations'].every((c) => commands.includes(`jbRunWidget.${c}`)));
 
+    // JetBrains configurations (.idea/workspace.xml, see vscode.run.mjs) came over by themselves.
+    const launchFile = path.join(ws, '.vscode', 'launch.json');
+    const launch = () => JSON.parse(fs.readFileSync(launchFile, 'utf8'));
+    const names = () => launch().configurations.map((c) => c.name);
+    await until(() => names().includes('FastAPI Run (from JB)'), 15000);
+    check('JetBrains configurations come into launch.json by themselves',
+      ['FastAPI Run (from JB)', 'npm dev (from JB)'].every((n) => names().includes(n)), names());
+    const fastapi = launch().configurations.find((c) => c.name === 'FastAPI Run (from JB)');
+    check('…FastAPI with its app, folder and venv', fastapi?.module === 'uvicorn' && fastapi.args?.[0] === 'app.main:app'
+      && fastapi.cwd === '${workspaceFolder}/backend' && fastapi.python === '${workspaceFolder}/backend/.venv/bin/python', fastapi);
+    check('…without Docker, and without what launch.json has already (npm: quick)',
+      !names().some((n) => /Docker|quick \(from JB\)/.test(n)), names());
+    const compound = (launch().compounds ?? []).find((c) => c.name === 'Compound All (from JB)');
+    check('…the compound with the members that came over', JSON.stringify(compound?.configurations) === JSON.stringify(['FastAPI Run (from JB)', 'npm dev (from JB)']), launch().compounds);
+    // Removed here, it stays removed; a new one made in the IDE comes over.
+    const removed = launch();
+    removed.configurations = removed.configurations.filter((c) => c.name !== 'npm dev (from JB)');
+    fs.writeFileSync(launchFile, JSON.stringify(removed, null, 2));
+    fs.writeFileSync(path.join(ws, '.idea', 'workspace.xml'), require('node:fs').readFileSync(path.join(ws, '.idea', 'workspace.xml'), 'utf8')
+      .replace('</component>', '  <configuration name="Admin" type="Python.FastAPI"><option name="file" value="$PROJECT_DIR$/backend/app/admin.py" /></configuration>\n  </component>'));
+    const admin = await until(() => names().includes('FastAPI Admin (from JB)'), 15000);
+    check('a configuration added in the IDE later comes over too', admin, names());
+    check('…and the removed one doesn\'t come back', !names().includes('npm dev (from JB)'), names());
+
     // Run: no debugger, and the session ends by itself with the program.
     let n = started.length;
     await vscode.commands.executeCommand('jbRunWidget.run', 'Node: quick');
