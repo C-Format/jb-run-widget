@@ -1,4 +1,5 @@
 // Messages between the extension and the Run/Debug Configurations dialog webview.
+import type { Candidate } from './detect';
 import type { LaunchConfig } from './forms';
 import type { Kind } from './types';
 
@@ -60,6 +61,15 @@ export interface DialogState {
   scripts: Record<string, string[]>;
   /** Folder paths whose launch.json can't be parsed. */
   brokenFiles: string[];
+  /** Opened to find configurations in the project (Find Configurations in Project…). */
+  detect?: boolean;
+}
+
+/** What a scan of the workspace found (src/shared/detect.ts). */
+export interface DetectedFolder {
+  path: string;
+  name: string;
+  candidates: Candidate[];
 }
 
 export interface SaveChange {
@@ -78,7 +88,9 @@ export type ToDialog =
   | { type: 'detectedApp'; file: string; app: string | null }
   /** null: no such package.json. */
   | { type: 'scripts'; file: string; scripts: string[] | null }
-  | { type: 'browsed'; requestId: number; path: string }
+  /** `interpreter`: the Python interpreter that was picked (a file, or found in the picked folder). */
+  | { type: 'browsed'; requestId: number; path: string; interpreter?: Interpreter }
+  | { type: 'detected'; folders: DetectedFolder[] }
   | { type: 'error'; message: string };
 
 export type FromDialog =
@@ -97,7 +109,8 @@ export type FromDialog =
   }
   | { type: 'detectApp'; file: string }
   | { type: 'readScripts'; file: string }
-  /** `kind` 'any': a file or a folder. */
-  | { type: 'browse'; requestId: number; kind: 'file' | 'folder' | 'any'; current: string; folderPath: string }
+  /** `kind` 'any': a file or a folder; 'interpreter': a Python executable or a virtual environment folder. */
+  | { type: 'browse'; requestId: number; kind: 'file' | 'folder' | 'any' | 'interpreter'; current: string; folderPath: string }
+  | { type: 'detect' }
   | { type: 'installExtension'; id: string }
   | { type: 'openLaunchJson'; folderPath: string };

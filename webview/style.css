@@ -34,7 +34,8 @@ button { font: inherit; color: inherit; }
   background: var(--vscode-sideBar-background, var(--vscode-editor-background));
   border-right: 1px solid var(--border);
 }
-.side-toolbar { display: flex; gap: 2px; padding: 6px 8px 4px; }
+.side-toolbar { display: flex; align-items: center; gap: 2px; padding: 6px 8px 4px; }
+.tb-sep { width: 1px; height: 16px; margin: 0 4px; background: var(--border); }
 .vsplit { width: 5px; margin-left: -3px; cursor: col-resize; z-index: 1; flex: none; }
 .vsplit:hover { background: var(--vscode-sash-hoverBorder, var(--vscode-focusBorder)); }
 
@@ -97,6 +98,39 @@ button { font: inherit; color: inherit; }
 
 .pane { flex: 1; min-width: 0; overflow: auto; padding: 14px 22px 24px; }
 .pane-empty { color: var(--muted); padding: 40px; text-align: center; }
+.pane-empty p { margin: 10px 0; }
+.pane-empty .btn { margin: 4px auto; }
+
+/* ------------------------------------------------------------ found in the project */
+
+.detect { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.detect-head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.detect-title { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.detect-head .link { margin-left: auto; }
+.detect-hint { margin-bottom: 12px; }
+.detect-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.detect-folder { padding: 8px 12px 4px; color: var(--muted); font-size: 0.92em; }
+.detect-row { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; white-space: nowrap; cursor: pointer; user-select: none; }
+.detect-row:hover { background: var(--vscode-list-hoverBackground); }
+.detect-row input { margin: 0 2px 0 0; accent-color: var(--vscode-button-background); width: 14px; height: 14px; flex: none; }
+.detect-row .name { flex: none; }
+.detect-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.detect-note { margin-left: auto; padding-left: 16px; flex: none; color: var(--muted); font-size: 0.92em; }
+.detect-note.warn { color: var(--vscode-editorWarning-foreground, #cca700); }
+.detect-row.done { cursor: default; }
+.detect-row.done .name, .detect-row.done .ticon { opacity: 0.55; }
+.detect-row.done:hover { background: none; }
+.detect-empty { padding: 28px 4px; color: var(--muted); line-height: 1.6; }
+.detect-foot { display: flex; align-items: center; gap: 8px; padding-top: 12px; flex: none; }
+.inp.detect-compound-name { width: 180px; flex: none; }
+.inp.detect-compound-name:disabled { opacity: 0.5; }
 .pane-head {
   display: flex;
   align-items: center;
@@ -157,6 +191,9 @@ button { font: inherit; color: inherit; }
 .sel { padding-right: 4px; background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border-color: var(--vscode-dropdown-border, var(--border)); }
 
 .inp-wrap { position: relative; }
+/* A select with a button after it (Python interpreter: Choose…). */
+.sel-row { display: flex; align-items: center; gap: 4px; }
+.sel-row .sel { flex: 1; min-width: 0; }
 .inp-wrap .inp { padding-right: 32px; }
 .inp-btn {
   position: absolute;

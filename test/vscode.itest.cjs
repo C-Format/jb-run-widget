@@ -102,6 +102,22 @@ exports.run = async () => {
     await vscode.commands.executeCommand('workbench.action.closeModalEditor');
     await sleep(800);
     check('…as a modal window (closeModalEditor closes it)', tabs().length === 0, tabs());
+
+    // Find Configurations in Project…: the dialog opens on what can be run.
+    const found = await vscode.commands.executeCommand('jbRunWidget.findConfigurations');
+    await sleep(2000);
+    const candidates = (found ?? []).flatMap((f) => f.candidates);
+    const named = (name) => candidates.find((c) => c.name === name);
+    check('Find Configurations in Project… opens the dialog', tabs().length === 1, tabs());
+    check('…and finds the front, the backend, the Rust core and the Go service',
+      ['web: dev', 'backend', 'Run core', 'go build server'].every(named), candidates.map((c) => c.name));
+    check('…not the build script, dependencies or files of the virtual environment',
+      candidates.length === 4, candidates.map((c) => `${c.name} ${c.where}`));
+    check('…the backend runs in its folder with its venv',
+      named('backend')?.config.cwd === '${workspaceFolder}/backend' && named('backend')?.config.python === '${workspaceFolder}/backend/.venv/bin/python',
+      named('backend')?.config);
+    await vscode.commands.executeCommand('workbench.action.closeModalEditor');
+    await sleep(800);
   } catch (e) {
     check('no exceptions', false, String(e?.stack ?? e));
   } finally {

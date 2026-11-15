@@ -2,7 +2,7 @@
   "name": "jb-run-widget",
   "displayName": "JB Run Widget",
   "description": "JetBrains-style Run widget (configuration, Run, Debug, Stop) and Run/Debug Configurations dialog with forms for Python, FastAPI, Django, Flask, pytest, Node.js, npm, Cargo, Go and Java, on top of launch.json.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "DrFormat",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -47,7 +47,8 @@
       { "command": "jbRunWidget.select", "title": "Select Configuration…", "category": "Run Widget" },
       { "command": "jbRunWidget.runChoose", "title": "Run…", "category": "Run Widget" },
       { "command": "jbRunWidget.debugChoose", "title": "Debug…", "category": "Run Widget" },
-      { "command": "jbRunWidget.editConfigurations", "title": "Edit Configurations…", "category": "Run Widget", "icon": "$(gear)" }
+      { "command": "jbRunWidget.editConfigurations", "title": "Edit Configurations…", "category": "Run Widget", "icon": "$(gear)" },
+      { "command": "jbRunWidget.findConfigurations", "title": "Find Configurations in Project…", "category": "Run Widget" }
     ],
     "menus": {
       "editor/title": [

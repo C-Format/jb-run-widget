@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { detectInWorkspace } from './detect';
 import { ConfigurationsDialog } from './dialog';
 import { type Mode, Runner } from './runner';
 import { ConfigStore } from './store';
@@ -51,6 +52,11 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
     cmd('jbRunWidget.runChoose', () => choose('run')),
     cmd('jbRunWidget.debugChoose', () => choose('debug')),
     cmd('jbRunWidget.editConfigurations', () => dialog.show()),
+    // Opens the dialog on what was found; also returns it (for tests and other extensions).
+    cmd('jbRunWidget.findConfigurations', async () => {
+      await dialog.show(undefined, true);
+      return detectInWorkspace();
+    }),
   );
   await store.reload();
 }

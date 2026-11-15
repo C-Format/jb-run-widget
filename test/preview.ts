@@ -6,8 +6,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse } from 'jsonc-parser';
 import { collectDebuggers } from '../src/debuggers';
+import { detectConfigurations } from '../src/shared/detect';
 import type { LaunchConfig } from '../src/shared/forms';
-import type { DialogState } from '../src/shared/protocol';
+import type { DetectedFolder, DialogState } from '../src/shared/protocol';
 import { kindOf } from '../src/shared/types';
 
 const outDir = path.resolve(process.argv[2] ?? 'out/preview');
@@ -46,10 +47,33 @@ const at = (page: string) => entries.findIndex(([p]) => p === page);
 const allDebuggers = collectDebuggers();
 if (!allDebuggers.some((d) => d.type === 'debugpy')) allDebuggers.push({ type: 'debugpy', label: 'Python Debugger', launch: { properties: {} } });
 
-const state = (selected: number, debuggers = allDebuggers): DialogState => ({
+/**
+ * What "Find in the Project" finds in a product like the user's: fronts, Python backends, a Rust core.
+ * The FastAPI app of "Run" and web's dev script are already configured.
+ */
+const DETECTED: DetectedFolder[] = [{
+  path: folder,
+  name: 'Backend',
+  candidates: detectConfigurations({
+    folder,
+    files: {
+      [`${folder}/pyproject.toml`]: '[project]\nname = "backend"\n',
+      [`${folder}/app/asgi.py`]: 'from fastapi import FastAPI\napp = FastAPI()\n',
+      [`${folder}/billing/app.py`]: 'from flask import Flask\napp = Flask(__name__)\n',
+      [`${folder}/billing/requirements.txt`]: 'flask\n',
+      [`${folder}/web/package.json`]: JSON.stringify({ scripts: { dev: 'vite', build: 'vite build', preview: 'vite preview' } }),
+      [`${folder}/admin/package.json`]: JSON.stringify({ scripts: { dev: 'next dev', start: 'next start', test: 'jest' } }),
+      [`${folder}/landing/package.json`]: JSON.stringify({ scripts: { start: 'astro dev' } }),
+      [`${folder}/core/Cargo.toml`]: '[package]\nname = "core"\nversion = "0.1.0"\n',
+    },
+    paths: [`${folder}/venv/bin/python`, `${folder}/billing/.venv/bin/python`, `${folder}/core/src/main.rs`, `${folder}/tests/test_api.py`, `${folder}/pnpm-lock.yaml`],
+  }),
+}];
+
+const state = (selected: number, debuggers = allDebuggers, withConfigs = true): DialogState => ({
   type: 'state',
   folders: [{ path: folder, name: 'Backend' }],
-  configs: entries.map(([, config, section = 'configurations'], i) => ({
+  configs: (withConfigs ? entries : []).map(([, config, section = 'configurations'], i) => ({
     id: `c${i}`, folderPath: folder, folderName: 'Backend', section, index: i, config,
     kind: kindOf(config, section), readOnly: false, allowMultiple: false, running: i === 0,
   })),
@@ -61,8 +85,12 @@ const state = (selected: number, debuggers = allDebuggers): DialogState => ({
   brokenFiles: [],
 });
 
-const themeFile = path.join(os.homedir(), '.vscode/extensions/drformat.pycharm-dark-theme-0.0.4/themes/pycharm-dark-theme.json');
-const theme = fs.existsSync(themeFile) ? parse(fs.readFileSync(themeFile, 'utf8'), [], { allowTrailingComma: true }) : { colors: {} };
+// The user's PyCharm Dark theme, whichever version is installed.
+const extensionsDir = path.join(os.homedir(), '.vscode/extensions');
+const themeDir = fs.existsSync(extensionsDir) ? fs.readdirSync(extensionsDir).filter((d) => d.startsWith('drformat.pycharm-dark-theme-')).sort().pop() : undefined;
+const themeFile = themeDir ? path.join(extensionsDir, themeDir, 'themes/pycharm-dark-theme.json') : '';
+const theme = themeFile && fs.existsSync(themeFile) ? parse(fs.readFileSync(themeFile, 'utf8'), [], { allowTrailingComma: true }) : { colors: {} };
+if (!themeFile) console.warn('PyCharm Dark theme not found: the pages have no theme colors');
 const vars = Object.entries<string>(theme.colors ?? {}).map(([k, v]) => `--vscode-${k.replace(/\./g, '-')}: ${v};`).join('\n');
 
 const HELPERS = `
@@ -138,6 +166,19 @@ window.__onPost = (m) => { if (m.type === 'save') sent.push(m); };
   // A debugger without a form of its own: a boolean through the (default)/Yes/No select.
   click('.row.item[data-id="c${at('other')}"]'); await wait(30);
   type('select[data-prop="stopAtEntry"]', 'true');
+  // Find in the Project: what is there already is marked; billing unchecked; the rest added with a compound.
+  click('#findBtn'); await wait(60);
+  const rows = () => [...document.querySelectorAll('.detect-row')];
+  checks.found = rows().map((r) => (r.classList.contains('done') ? '= ' : r.querySelector('input').checked ? 'x ' : '  ') + r.querySelector('.name').textContent);
+  const billing = rows().find((r) => r.querySelector('.name').textContent === 'billing').querySelector('input');
+  billing.checked = false; fire(billing, 'change'); await wait(20);
+  type('#detectCompoundName', 'Product');
+  checks.addLabel = $('#detectAdd').textContent;
+  click('#detectAdd'); await wait(30);
+  checks.selectedAfterAdd = $('#f-name').value;
+  click('#findBtn'); await wait(60);
+  checks.foundAgain = rows().filter((r) => r.classList.contains('done')).map((r) => r.querySelector('.name').textContent);
+  click('#detectCancel'); await wait(20);
   click('#okBtn');
   await wait(100);
   document.getElementById('out').textContent = JSON.stringify({ checks, sent }, null, 1);
@@ -161,6 +202,7 @@ const api = {
     if (m.type === 'ready') window.postMessage(STATE, '*');
     if (m.type === 'detectApp') window.postMessage({ type: 'detectedApp', file: m.file, app: 'app' }, '*');
     if (m.type === 'readScripts') window.postMessage({ type: 'scripts', file: m.file, scripts: STATE.scripts[m.file] ?? null }, '*');
+    if (m.type === 'detect') setTimeout(() => window.postMessage({ type: 'detected', folders: ${JSON.stringify(DETECTED)} }, '*'), 20);
   },
 };
 window.acquireVsCodeApi = () => api;
@@ -177,5 +219,8 @@ page('menu', state(at('fastapi')), `${HELPERS}(async () => { await wait(300); cl
 page('menu-more', state(at('fastapi')), `${HELPERS}(async () => { await wait(300); click('#addBtn'); await wait(30); click('[data-toggle="missing"]'); await wait(30); click('[data-toggle="other"]'); })();`);
 page('menu-filter', state(at('fastapi')), `${HELPERS}(async () => { await wait(300); click('#addBtn'); await wait(30); key('t'); key('e'); key('s'); key('t'); })();`);
 page('npm-combo', state(at('npm')), `${HELPERS}(async () => { await wait(300); click('[data-combo="script"]'); })();`);
+page('detect', state(at('fastapi')), `${HELPERS}(async () => { await wait(300); click('#findBtn'); })();`);
+// No configurations yet: the dialog looks for them by itself.
+page('empty', state(0, allDebuggers, false));
 page('interact', state(at('fastapi')), INTERACT);
 console.log(`${outDir}: ${allDebuggers.length} debuggers (${allDebuggers.map((d) => d.type).join(', ')})`);

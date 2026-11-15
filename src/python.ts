@@ -32,27 +32,60 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
-/** Virtual environments inside the folder (JetBrains-like labels), then pythons on PATH. */
-export async function findInterpreters(folderPath: string): Promise<Interpreter[]> {
-  const out: Interpreter[] = [];
-  const seen = new Set<string>();
-  const add = async (exe: string, kind: string) => {
-    if (seen.has(exe) || !(await exists(exe))) return;
-    seen.add(exe);
-    const version = await pythonVersion(exe);
-    if (!version) return;
-    const short = version.split('.').slice(0, 2).join('.');
-    const where = kind === 'virtualenv' ? path.dirname(path.dirname(exe)) : exe;
-    out.push({ path: exe, version, label: `Python ${short} ${kind} at ${tilde(where)}` });
-  };
-  for (const dir of VENV_DIRS) await add(path.join(folderPath, dir, BIN), 'virtualenv');
-  if (process.env.VIRTUAL_ENV) await add(path.join(process.env.VIRTUAL_ENV, BIN), 'virtualenv');
-  for (const name of process.platform === 'win32' ? ['python.exe'] : ['python3', 'python']) {
-    for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
-      if (dir) await add(path.join(dir, name), 'interpreter');
-    }
+async function isFile(p: string): Promise<boolean> {
+  try {
+    return (await fs.stat(p)).isFile();
+  } catch {
+    return false;
   }
-  return out;
+}
+
+/** A JetBrains-like label ("Python 3.11 virtualenv at ~/x/venv") for an interpreter that runs. */
+export async function describeInterpreter(exe: string): Promise<Interpreter | undefined> {
+  if (!(await exists(exe))) return undefined;
+  const version = await pythonVersion(exe);
+  if (!version) return undefined;
+  const short = version.split('.').slice(0, 2).join('.');
+  // A virtual environment has pyvenv.cfg next to its bin (Scripts) folder.
+  const env = path.dirname(path.dirname(exe));
+  const label = (await exists(path.join(env, 'pyvenv.cfg'))) ? `Python ${short} virtualenv at ${tilde(env)}` : `Python ${short} interpreter at ${tilde(exe)}`;
+  return { path: exe, version, label };
+}
+
+/** The interpreter of a picked file, or of a picked virtual environment folder (or its bin). */
+export async function resolveInterpreter(picked: string): Promise<string | undefined> {
+  if (await isFile(picked)) return picked;
+  for (const rel of [BIN, path.join('bin', 'python3'), path.join('Scripts', 'python.exe'), 'python', 'python3', 'python.exe']) {
+    const exe = path.join(picked, rel);
+    if (await isFile(exe)) return exe;
+  }
+  return undefined;
+}
+
+/** Folders whose own folders are not projects. */
+const NOT_PROJECTS = new Set(['node_modules', '.git', ...VENV_DIRS]);
+
+/**
+ * Virtual environments of the folder and of the projects in it (backend/.venv…), the active one, then
+ * the pythons on PATH.
+ */
+export async function findInterpreters(folderPath: string): Promise<Interpreter[]> {
+  let subfolders: string[] = [];
+  try {
+    subfolders = (await fs.readdir(folderPath, { withFileTypes: true }))
+      .filter((e) => e.isDirectory() && !NOT_PROJECTS.has(e.name)).slice(0, 200).map((e) => path.join(folderPath, e.name));
+  } catch {
+    /* not readable: the folder's own environments only */
+  }
+  const candidates = [
+    ...[folderPath, ...subfolders].flatMap((dir) => VENV_DIRS.map((v) => path.join(dir, v, BIN))),
+    ...(process.env.VIRTUAL_ENV ? [path.join(process.env.VIRTUAL_ENV, BIN)] : []),
+    ...(process.platform === 'win32' ? ['python.exe'] : ['python3', 'python'])
+      .flatMap((name) => (process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, name))),
+  ];
+  const unique = [...new Set(candidates)];
+  const found = await Promise.all(unique.map((exe) => describeInterpreter(exe)));
+  return found.filter((i): i is Interpreter => !!i);
 }
 
 export async function detectAppIn(file: string): Promise<string | null> {

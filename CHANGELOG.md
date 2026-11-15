@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- **Find Configurations in Project…** (the wand button in the dialog, or the command palette): npm scripts of every package.json, FastAPI, Flask and Django apps, pytest, Cargo binaries and Go main packages, ready to add with a click, and a Compound of them to start them all at once. Each Python app runs in the folder of its project with that project's virtual environment. What launch.json already has is marked. With no configurations yet, the dialog looks by itself.
+- Python interpreter: the folder button picks any interpreter or virtual environment folder. The virtual environments of the project's folders (`backend/.venv`…) are listed too.
+
 ## 0.2.0
 
 - New configuration types with JetBrains-style forms: **Django Server**, **Flask Server**, **pytest**, **Python Remote Debug**, **Node.js**, **npm**, **JavaScript Debug**, **Attach to Node.js**, **Cargo** (through CodeLLDB), **Go Build**, **Go Test**, **Application** and **Remote JVM Debug** (Java).

@@ -46,13 +46,25 @@ The forms follow the JetBrains IDEs:
 | Remote JVM Debug | a JVM started with the JDWP agent. The form shows the arguments to start it with | Debugger for Java |
 | Compound | several configurations at once | — |
 
-The Python types have an **Environment** section as in PyCharm: environment variables, env file, Python interpreter (virtual environments of the project are found), interpreter options, working directory, Add content roots to PYTHONPATH, and the console to run in.
+The Python types have an **Environment** section as in PyCharm: environment variables, env file, Python interpreter, interpreter options, working directory, Add content roots to PYTHONPATH, and the console to run in. The interpreter list has the virtual environments of the project and of its folders (`backend/.venv`…) and the interpreters on PATH; the folder button next to it picks any interpreter or virtual environment folder.
 
 Configurations of any other debugger (C/C++, PlatformIO, containers and so on) get a form built from the settings that debugger describes.
 
 When the debugger of a type isn't installed, its form says which extension it needs and has an **Install** button. The form works as soon as the extension is installed.
 
 Paths are shown in full, as in JetBrains IDEs, and saved relative to `${workspaceFolder}`. Saving changes only what you edited: the comments and formatting of launch.json stay, and Undo in the launch.json editor takes the change back. Allow multiple instances is kept by the extension for the workspace, because launch.json has no such setting.
+
+## Find configurations in the project
+
+Don't know where to start with launch.json? **Find Configurations in Project…** (the wand button above the list of configurations, or the command palette) looks through the project for what can be run:
+
+- the scripts of every package.json that start something (dev, start, serve, preview, watch, test), with npm, yarn or pnpm, whichever the project uses;
+- FastAPI and Flask apps, Django's `manage.py` and pytest tests. Each one runs in the folder of its own project, with that project's virtual environment, so several backends in one repository work as they are;
+- Cargo binaries and Go main packages.
+
+Check what to add. What launch.json already has is marked and isn't added twice. **Also add a Compound of them** starts them all with one click. The new configurations are saved with OK or Apply, as usual.
+
+When launch.json has no configurations yet, the dialog looks for them by itself when it opens.
 
 ## Keyboard
 

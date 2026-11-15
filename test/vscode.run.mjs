@@ -22,7 +22,21 @@ const python = (process.env.PATH ?? '').split(path.delimiter).map((d) => path.jo
 
 function makeWorkspace(dir) {
   fs.mkdirSync(path.join(dir, '.vscode'), { recursive: true });
-  const write = (file, text) => fs.writeFileSync(path.join(dir, file), text);
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+  };
+  // A small product for Find Configurations in Project: a front, a FastAPI backend with its venv, a Rust
+  // core, a Go service, and dependencies that must not count.
+  write('web/package.json', JSON.stringify({ scripts: { dev: 'node ../quick.js', build: 'echo build' } }));
+  write('web/node_modules/dep/package.json', JSON.stringify({ scripts: { dev: 'x' } }));
+  write('backend/pyproject.toml', '[project]\nname = "backend"\n');
+  write('backend/app/main.py', 'from fastapi import FastAPI\n\napp = FastAPI()\n');
+  write('backend/.venv/bin/python', '');
+  write('backend/.venv/lib/python3.11/site-packages/x/main.py', 'app = FastAPI()\n');
+  write('core/Cargo.toml', '[package]\nname = "core"\nversion = "0.1.0"\n');
+  write('core/src/main.rs', 'fn main() {}\n');
+  write('cmd/server/main.go', 'package main\n\nfunc main() {}\n');
   write('quick.js', "console.log('quick done');\n");
   write('long.js', "setInterval(() => {}, 1000);\nconsole.log('long started');\n");
   write('quick.py', "print('python done')\n");

@@ -2,8 +2,9 @@
 // selected one on the right, Run / Debug / Cancel / Apply / OK at the bottom.
 import '@vscode/codicons/dist/codicon.css';
 import './style.css';
+import { type Candidate, signature } from '../src/shared/detect';
 import { type EnvRow, joinArgs, type LaunchConfig, splitArgs, uniqueName } from '../src/shared/forms';
-import type { DebuggerInfo, DialogState, FromDialog, PropSchema, SaveChange, Section, ToDialog } from '../src/shared/protocol';
+import type { DebuggerInfo, DetectedFolder, DialogState, FromDialog, Interpreter, PropSchema, SaveChange, Section, ToDialog } from '../src/shared/protocol';
 import { canRun, type Ctx, type Field, type Kind, kindOf, MENU, typeDef, type TypeDef, type Values } from '../src/shared/types';
 import { kindIconHtml } from './icons';
 
@@ -49,7 +50,16 @@ const scripts = new Map<string, string[] | null>();
  */
 const formCache = new Map<string, Values>();
 let browseSeq = 0;
-const browseTargets = new Map<number, (path: string) => void>();
+const browseTargets = new Map<number, (path: string, interpreter?: Interpreter) => void>();
+/** The right side shows the form of the selected configuration, or what was found in the project. */
+let paneMode: 'form' | 'detect' = 'form';
+/** What the scan found; null while it runs. */
+let detectResult: DetectedFolder[] | null = null;
+/** Checkboxes the user changed in the found list, by folder and key. */
+const detectChecked = new Map<string, boolean>();
+let detectCompound = true;
+let detectCompoundName = 'All';
+let firstState = true;
 
 // ---------------------------------------------------------------- helpers
 
@@ -104,6 +114,8 @@ document.getElementById('app')!.innerHTML = `
         <button class="tb" id="addBtn" title="Add New Configuration">${icon('add')}</button>
         <button class="tb" id="removeBtn" title="Remove Configuration (⌫)">${icon('remove')}</button>
         <button class="tb" id="copyBtn" title="Copy Configuration (⌘D)">${icon('copy')}</button>
+        <span class="tb-sep"></span>
+        <button class="tb" id="findBtn" title="Find Configurations in the Project">${icon('wand')}</button>
       </div>
       <div class="tree" id="tree" tabindex="0"></div>
     </aside>
@@ -147,7 +159,7 @@ function renderTree(): void {
       + `${kindIconHtml(first.kind, String(first.config.type))}<span class="name">${esc(g.label)}</span></div>`;
     if (!open) continue;
     for (const i of g.items) {
-      const cls = ['row', 'item', i.id === selectedId ? 'selected' : '', dirty(i) ? 'dirty' : '', i.running ? 'running' : ''].join(' ');
+      const cls = ['row', 'item', i.id === selectedId && paneMode === 'form' ? 'selected' : '', dirty(i) ? 'dirty' : '', i.running ? 'running' : ''].join(' ');
       html += `<div class="${cls}" data-id="${esc(i.id)}">${kindIconHtml(i.kind, String(i.config.type))}`
         + `<span class="name">${esc(i.config.name || 'Unnamed')}</span>`
         + `${multiRoot ? `<span class="hint">${esc(i.folderName)}</span>` : ''}${i.readOnly ? icon('lock', 'hint') : ''}</div>`;
@@ -161,6 +173,7 @@ function select(id: string | undefined): void {
   if (jsonMode && jsonError) return; // fix the JSON first
   selectedId = id;
   jsonMode = false;
+  paneMode = 'form';
   renderTree();
   renderPane();
 }
@@ -249,9 +262,21 @@ const checked = (id: string) => !!($(id) as HTMLInputElement | null)?.checked;
 // ---------------------------------------------------------------- the form
 
 function renderPane(): void {
+  closeCombo();
+  if (paneMode === 'detect') {
+    const scroll = pane.querySelector('.detect-list')?.scrollTop ?? 0;
+    pane.innerHTML = detectPane();
+    const list = pane.querySelector('.detect-list');
+    if (list) list.scrollTop = scroll;
+    updateButtons();
+    return;
+  }
   const i = selected();
   if (!i) {
-    pane.innerHTML = '<div class="pane-empty">Select a configuration, or click + to add one.</div>';
+    pane.innerHTML = live().length
+      ? '<div class="pane-empty">Select a configuration, or click + to add one.</div>'
+      : `<div class="pane-empty"><p>No run/debug configurations yet.</p><button class="btn primary" id="emptyFind">${icon('wand')}Find in the Project</button>`
+        + '<p class="muted">or click + to add one</p></div>';
     updateButtons();
     return;
   }
@@ -380,7 +405,8 @@ function fieldHtml(i: Item, f: Field, v: Values, ctx: Ctx): string {
       const options: [string, string][] = [['', 'Default interpreter (selected in VS Code, or python on PATH)']];
       for (const it of interpreters ?? []) options.push([it.path, `${it.label}  ${it.version ?? ''}`]);
       if (current && !options.some(([o]) => o === current)) options.push([current, current]);
-      control = selectBox(id, options, current);
+      control = `<div class="sel-row">${selectBox(id, options, current)}`
+        + `<button class="tb" data-browse="interpreter" data-target="${id}" title="Choose an interpreter or a virtual environment folder…">${icon('folder')}</button></div>`;
       if (interpreters === undefined) hint = `<div class="hint-line">${icon('loading', 'spin')} looking for interpreters…</div>`;
       break;
     }
@@ -618,6 +644,7 @@ function markDirty(): void {
 }
 
 pane.addEventListener('input', (e) => {
+  if (detectEvent(e)) return;
   const i = selected();
   if (!i || i.readOnly) return;
   const el = e.target as HTMLElement;
@@ -655,6 +682,7 @@ pane.addEventListener('input', (e) => {
 });
 
 pane.addEventListener('change', (e) => {
+  if (detectEvent(e)) return;
   const i = selected();
   const el = e.target as HTMLInputElement;
   if (!i || i.readOnly || jsonMode) return;
@@ -753,7 +781,12 @@ pane.addEventListener('keydown', (e) => {
 pane.addEventListener('scroll', closeCombo);
 
 pane.addEventListener('click', (e) => {
+  if (detectEvent(e)) return;
   const el = e.target as HTMLElement;
+  if (el.closest('#emptyFind')) {
+    startDetect();
+    return;
+  }
   const i = selected();
   const head = el.closest<HTMLElement>('.section-head');
   if (head) {
@@ -806,14 +839,22 @@ pane.addEventListener('click', (e) => {
     }
   } else if (el.closest('[data-browse]')) {
     const btn = el.closest<HTMLElement>('[data-browse]')!;
-    const target = $(btn.dataset.target!) as HTMLInputElement;
+    const target = $(btn.dataset.target!) as HTMLInputElement | HTMLSelectElement;
     const requestId = ++browseSeq;
-    browseTargets.set(requestId, (p) => {
+    browseTargets.set(requestId, (p, interpreter) => {
+      // A picked interpreter joins the list of the folder's interpreters.
+      if (interpreter && state) {
+        const list = (state.interpreters[i.folderPath] ??= []);
+        if (!list.some((x) => x.path === p)) list.push(interpreter);
+      }
+      if (target instanceof HTMLSelectElement && ![...target.options].some((o) => o.value === p)) {
+        target.add(new Option(interpreter ? `${interpreter.label}  ${interpreter.version ?? ''}` : p, p));
+      }
       target.value = p;
       target.dispatchEvent(new Event('input', { bubbles: true }));
       target.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    post({ type: 'browse', requestId, kind: btn.dataset.browse as Browse, current: target.value, folderPath: i.folderPath });
+    post({ type: 'browse', requestId, kind: btn.dataset.browse as Browse | 'interpreter', current: target.value, folderPath: i.folderPath });
   }
 });
 
@@ -825,8 +866,8 @@ function folderForNew(): { path: string; name: string } | undefined {
   return state?.folders[0];
 }
 
-function addItem(section: Section, config: LaunchConfig, folder = folderForNew()): void {
-  if (!folder) return;
+/** A new configuration in the list (saved with OK or Apply), named apart from the others of its folder. */
+function newItem(section: Section, config: LaunchConfig, folder: { path: string; name: string }): Item {
   const taken = live().filter((o) => o.folderPath === folder.path && o.section === section).map((o) => String(o.config.name));
   config.name = uniqueName(String(config.name || 'Unnamed'), taken);
   const item: Item = {
@@ -836,8 +877,121 @@ function addItem(section: Section, config: LaunchConfig, folder = folderForNew()
   };
   items.push(item);
   collapsed.delete(groupOf(item).key);
-  select(item.id);
+  return item;
+}
+
+function addItem(section: Section, config: LaunchConfig, folder = folderForNew()): void {
+  if (!folder) return;
+  select(newItem(section, config, folder).id);
   ($('f-name') as HTMLInputElement | null)?.select();
+}
+
+// ---- what was found in the project (src/shared/detect.ts)
+
+const detectId = (folder: string, key: string) => `${folder}\u0000${key}`;
+
+/** A configuration of the folder already runs the same thing: the found one isn't added twice. */
+function alreadyThere(folder: string, c: Candidate): boolean {
+  return live().some((i) => i.folderPath === folder && i.kind === c.kind && signature(i.kind, i.config, folder) === c.key);
+}
+
+function isChecked(folder: string, c: Candidate): boolean {
+  return !alreadyThere(folder, c) && (detectChecked.get(detectId(folder, c.key)) ?? c.checked);
+}
+
+function checkedCandidates(): { folder: DetectedFolder; c: Candidate }[] {
+  return (detectResult ?? []).flatMap((f) => f.candidates.filter((c) => isChecked(f.path, c)).map((c) => ({ folder: f, c })));
+}
+
+function detectPane(): string {
+  const head = `<div class="detect-head"><span class="detect-title">${icon('wand')}Found in the Project</span>`
+    + `${detectResult ? `<button class="link" id="detectRescan">${icon('refresh')}Scan again</button>` : ''}</div>`;
+  if (!detectResult) return `<div class="detect">${head}<div class="detect-empty">${icon('loading', 'spin')} Looking for what can be run…</div></div>`;
+  const multiRoot = detectResult.length > 1;
+  let rows = '';
+  for (const [fi, f] of detectResult.entries()) {
+    if (multiRoot && f.candidates.length) rows += `<div class="detect-folder">${esc(f.name)}</div>`;
+    for (const [ci, c] of f.candidates.entries()) {
+      const def = typeDef(c.kind);
+      const done = alreadyThere(f.path, c);
+      const needs = def?.extension && !debuggerOf(def.debugType) ? `needs ${def.extension.name}` : '';
+      // Indexes, not the key: HTML attributes can't carry the NUL that separates its parts.
+      rows += `<label class="detect-row${done ? ' done' : ''}">`
+        + `<input type="checkbox" data-detect="${fi}:${ci}" ${isChecked(f.path, c) ? 'checked' : ''} ${done ? 'disabled' : ''}>`
+        + `${kindIconHtml(c.kind)}<span class="name">${esc(c.name)}</span><span class="detect-what">${esc(def?.label ?? c.kind)} · ${esc(c.where || '.')}</span>`
+        + (done ? '<span class="detect-note">already in launch.json</span>' : needs ? `<span class="detect-note warn">${esc(needs)}</span>` : '')
+        + '</label>';
+    }
+  }
+  if (!rows) {
+    return `<div class="detect">${head}<div class="detect-empty">Nothing to run was found: no package.json scripts, FastAPI, Flask or Django apps, `
+      + 'Cargo binaries or Go programs.<br>Click + to add a configuration.</div></div>';
+  }
+  const count = checkedCandidates().length;
+  const many = count >= 2;
+  const foot = '<div class="detect-foot">'
+    + `<label class="chk" title="A compound starts them all with one click"><input type="checkbox" id="detectCompound" ${detectCompound && many ? 'checked' : ''} ${many ? '' : 'disabled'}>`
+    + '<span>Also add a Compound of them:</span></label>'
+    + `<input class="inp detect-compound-name" id="detectCompoundName" value="${esc(detectCompoundName)}" spellcheck="false" ${many && detectCompound ? '' : 'disabled'}>`
+    + '<span class="spacer"></span><button class="btn secondary" id="detectCancel">Cancel</button>'
+    + `<button class="btn primary" id="detectAdd" ${count ? '' : 'disabled'}>${count ? `Add ${count}` : 'Add'}</button></div>`;
+  return `<div class="detect">${head}<div class="detect-hint muted">Check what to add. OK or Apply saves the new configurations to launch.json, as usual.</div>`
+    + `<div class="detect-list">${rows}</div>${foot}</div>`;
+}
+
+function startDetect(): void {
+  paneMode = 'detect';
+  detectResult = null;
+  detectChecked.clear();
+  closeMenu();
+  renderTree();
+  renderPane();
+  post({ type: 'detect' });
+}
+
+function addDetected(): void {
+  const added = checkedCandidates().map(({ folder, c }) =>
+    newItem('configurations', JSON.parse(JSON.stringify(c.config)), { path: folder.path, name: folder.name }));
+  if (!added.length) return;
+  if (detectCompound) {
+    // A compound starts configurations of its own folder: one per folder.
+    for (const folder of new Set(added.map((i) => i.folderPath))) {
+      const members = added.filter((i) => i.folderPath === folder);
+      if (members.length < 2) continue;
+      newItem('compounds', { name: detectCompoundName.trim() || 'All', configurations: members.map((i) => String(i.config.name)) },
+        { path: folder, name: members[0].folderName });
+    }
+  }
+  select(added[0].id);
+  setMessage(`Added ${added.length}: OK or Apply saves ${added.length === 1 ? 'it' : 'them'} to launch.json`);
+}
+
+/** Clicks and changes in the found list; true when handled. */
+function detectEvent(e: Event): boolean {
+  if (paneMode !== 'detect') return false;
+  const el = e.target as HTMLInputElement;
+  if (e.type === 'click') {
+    if (el.closest('#detectAdd')) addDetected();
+    else if (el.closest('#detectCancel')) {
+      paneMode = 'form';
+      renderTree();
+      renderPane();
+    } else if (el.closest('#detectRescan')) startDetect();
+    return true;
+  }
+  if (el.dataset.detect !== undefined && e.type === 'change') {
+    const [fi, ci] = el.dataset.detect.split(':').map(Number);
+    const f = detectResult?.[fi];
+    const c = f?.candidates[ci];
+    if (f && c) detectChecked.set(detectId(f.path, c.key), el.checked);
+    renderPane();
+  } else if (el.id === 'detectCompound' && e.type === 'change') {
+    detectCompound = el.checked;
+    renderPane();
+  } else if (el.id === 'detectCompoundName') {
+    detectCompoundName = el.value;
+  }
+  return true;
 }
 
 function add(action: string): void {
@@ -1014,6 +1168,7 @@ function copySelected(): void {
 $('addBtn').addEventListener('click', () => ($('addMenu').hidden ? showAddMenu() : closeMenu()));
 $('removeBtn').addEventListener('click', removeSelected);
 $('copyBtn').addEventListener('click', copySelected);
+$('findBtn').addEventListener('click', startDetect);
 
 // ---------------------------------------------------------------- saving
 
@@ -1072,7 +1227,8 @@ function setMessage(text: string, error = false): void {
 function updateButtons(): void {
   const any = items.some(dirty);
   ($('applyBtn') as HTMLButtonElement).disabled = !any;
-  const i = selected();
+  // The found list on the right: nothing selected to run, copy or remove.
+  const i = paneMode === 'detect' ? undefined : selected();
   const runnable = !!i && (i.kind === 'compound' || !!debuggerOf(i.config.type));
   // Attach configurations are debugged only, as in JetBrains.
   ($('runBtn') as HTMLButtonElement).disabled = !runnable || !canRun(i!.config, i!.section);
@@ -1166,6 +1322,9 @@ function onState(s: DialogState): void {
     if (focusedId) $(focusedId)?.focus();
   }
   if (!$('addMenu').hidden) renderMenu();
+  // Opened by Find Configurations in Project…, or nothing configured yet: look for what can be run.
+  if (s.detect || (firstState && !s.configs.length && s.folders.length)) startDetect();
+  firstState = false;
 }
 
 window.addEventListener('message', (e: MessageEvent<ToDialog>) => {
@@ -1178,7 +1337,7 @@ window.addEventListener('message', (e: MessageEvent<ToDialog>) => {
       const had = detected.get(m.file);
       detected.set(m.file, m.app);
       const i = selected();
-      if (i?.kind === 'fastapi' && !jsonMode && had !== m.app) {
+      if (i?.kind === 'fastapi' && paneMode === 'form' && !jsonMode && had !== m.app) {
         // New placeholder text; an untouched form also re-reads "detect automatically".
         const focusedId = document.activeElement?.id;
         if (!touched.has(i.id)) renderPane();
@@ -1199,8 +1358,12 @@ window.addEventListener('message', (e: MessageEvent<ToDialog>) => {
       break;
     }
     case 'browsed':
-      browseTargets.get(m.requestId)?.(m.path);
+      browseTargets.get(m.requestId)?.(m.path, m.interpreter);
       browseTargets.delete(m.requestId);
+      break;
+    case 'detected':
+      detectResult = m.folders;
+      if (paneMode === 'detect') renderPane();
       break;
     case 'error':
       setMessage(m.message, true);

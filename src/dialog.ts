@@ -5,9 +5,10 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { collectDebuggers } from './debuggers';
+import { detectInWorkspace } from './detect';
 import type { Change } from './launchFile';
 import { ModalSize, ModalWindow } from './modal';
-import { detectAppIn, findInterpreters } from './python';
+import { describeInterpreter, detectAppIn, findInterpreters, resolveInterpreter } from './python';
 import type { Runner } from './runner';
 import type { DialogConfig, DialogState, FromDialog, Interpreter } from './shared/protocol';
 import { type ConfigStore, configKey, launchUri } from './store';
@@ -44,8 +45,12 @@ export class ConfigurationsDialog implements vscode.Disposable {
     }));
   }
 
-  async show(selectKey?: string): Promise<void> {
+  /** Set by show(…, true): the next state asks the dialog to look for configurations in the project. */
+  private detectOnOpen = false;
+
+  async show(selectKey?: string, detect = false): Promise<void> {
     this.initialKey = selectKey ?? this.store.selected?.key;
+    this.detectOnOpen = detect;
     await this.window.open('Run/Debug Configurations');
   }
 
@@ -88,16 +93,31 @@ export class ConfigurationsDialog implements vscode.Disposable {
       tasks: await this.tasks(),
       scripts,
       brokenFiles: [...this.store.brokenFolders],
+      detect: this.detectOnOpen || undefined,
     };
+    this.detectOnOpen = false;
     this.window.post(state);
     // Interpreters take a moment (they run `python --version`): send them when ready.
     let changed = false;
     for (const f of folders) {
-      if (this.interpreters.has(f.path)) continue;
-      this.interpreters.set(f.path, await findInterpreters(f.path));
-      changed = true;
+      if (!this.interpreters.has(f.path)) {
+        this.interpreters.set(f.path, await findInterpreters(f.path));
+        changed = true;
+      }
+      // Interpreters the configurations name that weren't found (picked by hand): with labels too.
+      const list = this.interpreters.get(f.path)!;
+      const named = new Set(configs.filter((c) => c.folderPath === f.path && typeof c.config.python === 'string')
+        .map((c) => (c.config.python as string).split('${workspaceFolder}').join(f.path)));
+      for (const exe of named) {
+        if (list.some((i) => i.path === exe)) continue;
+        const described = await describeInterpreter(exe);
+        if (described) {
+          list.push(described);
+          changed = true;
+        }
+      }
     }
-    if (changed) this.window.post({ ...state, interpreters: Object.fromEntries(this.interpreters) });
+    if (changed) this.window.post({ ...state, detect: undefined, interpreters: Object.fromEntries(this.interpreters) });
   }
 
   /** Task labels for "Before launch": tasks.json of each folder plus tasks other extensions detect. */
@@ -168,16 +188,34 @@ export class ConfigurationsDialog implements vscode.Disposable {
       case 'readScripts':
         this.window.post({ type: 'scripts', file: m.file, scripts: await readScripts(m.file) });
         break;
+      case 'detect':
+        this.window.post({ type: 'detected', folders: await detectInWorkspace() });
+        break;
       case 'browse': {
         const current = m.current && path.isAbsolute(m.current) ? m.current : m.folderPath;
+        const interpreter = m.kind === 'interpreter';
         const picked = await vscode.window.showOpenDialog({
           // Both at once is a file-or-folder dialog on macOS; Windows and Linux show a folder dialog then.
           canSelectFiles: m.kind !== 'folder',
           canSelectFolders: m.kind !== 'file',
           canSelectMany: false,
           defaultUri: current ? vscode.Uri.file(current) : undefined,
+          ...(interpreter ? { title: 'Python Interpreter or Virtual Environment Folder', openLabel: 'Select' } : {}),
         });
-        if (picked?.[0]) this.window.post({ type: 'browsed', requestId: m.requestId, path: picked[0].fsPath });
+        if (!picked?.[0]) break;
+        if (!interpreter) {
+          this.window.post({ type: 'browsed', requestId: m.requestId, path: picked[0].fsPath });
+          break;
+        }
+        const exe = await resolveInterpreter(picked[0].fsPath);
+        const described = exe ? await describeInterpreter(exe) : undefined;
+        if (!exe || !described) {
+          this.window.post({ type: 'error', message: `No Python interpreter that runs in ${picked[0].fsPath}` });
+          break;
+        }
+        const list = this.interpreters.get(m.folderPath);
+        if (list && !list.some((i) => i.path === exe)) list.push(described);
+        this.window.post({ type: 'browsed', requestId: m.requestId, path: exe, interpreter: described });
         break;
       }
       case 'installExtension':

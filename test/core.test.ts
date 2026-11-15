@@ -1,11 +1,16 @@
 // Tests for the pure parts: launch.json editing and form ↔ config mapping.
 // Run: npm test
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { applyChanges, minimalEdit, readLaunch } from '../src/launchFile';
+import { describeInterpreter, findInterpreters, resolveInterpreter } from '../src/python';
 import {
   commonFromConfig, commonToConfig, detectFastApiApp, fastApiFromConfig, fastApiToConfig, joinArgs, type LaunchConfig,
   pythonFromConfig, pythonToConfig, splitArgs, storePath, uniqueName,
 } from '../src/shared/forms';
+import { detectConfigurations, signature } from '../src/shared/detect';
 import { canRun, type Ctx, type Kind, kindOf, MENU, TYPES, typeDef, type Values } from '../src/shared/types';
 
 const F = '/Users/me/Backend';
@@ -283,9 +288,126 @@ assert.equal(edit('jvmremote', jr, { port: '5006' }).port, 5006);
 assert.equal(def('jvmremote').sections[0].fields.find((f) => f.id === 'jvmArgs')!.text!({ port: '5006' }), '-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5006');
 
 
+// ---------------------------------------------------------------- finding configurations in a project
+{
+  const P = '/w/product';
+  const found = detectConfigurations({
+    folder: P,
+    files: {
+      [`${P}/package.json`]: JSON.stringify({ name: 'product', private: true, packageManager: 'pnpm@9.1.0', scripts: { lint: 'eslint .' } }),
+      [`${P}/apps/web/package.json`]: JSON.stringify({ scripts: { dev: 'vite', build: 'vite build', test: 'vitest', lint: 'eslint' } }),
+      [`${P}/apps/admin/package.json`]: JSON.stringify({ scripts: { start: 'next start', 'dev:local': 'next dev' } }),
+      [`${P}/node_modules/left-pad/package.json`]: JSON.stringify({ scripts: { dev: 'x' } }),
+      [`${P}/backend/app/main.py`]: 'from fastapi import FastAPI\n\napi = FastAPI(title="x")\n',
+      [`${P}/backend/tests/test_api.py`]: 'app = FastAPI()\n',
+      [`${P}/backend/pyproject.toml`]: '[project]\nname = "backend"\n\n[tool.pytest.ini_options]\naddopts = "-q"\n',
+      [`${P}/billing/app.py`]: 'import flask\napp = flask.Flask(__name__)\n',
+      [`${P}/core/Cargo.toml`]: '[package]\nauthors = ["me"]\nname = "core"\n\n[[bin]]\nname = "core-cli"\npath = "src/cli.rs"\n',
+      [`${P}/Cargo.toml`]: '[workspace]\nmembers = ["core"]\n',
+      [`${P}/cmd/server/main.go`]: 'package main\n\nfunc main() {}\n',
+      [`${P}/tools/gen/main.go`]: 'package gen\n',
+    },
+    paths: [
+      `${P}/backend/.venv/bin/python`, `${P}/billing/requirements.txt`, `${P}/admin-site/manage.py`,
+      `${P}/core/src/main.rs`, `${P}/core/src/bin/migrate.rs`, `${P}/.venv/lib/site-packages/x/main.py`,
+    ],
+  });
+  const byName = Object.fromEntries(found.map((c) => [c.name, c]));
+  assert.deepEqual(found.map((c) => [c.name, c.kind, c.checked]), [
+    ['admin-site', 'django', true],
+    ['admin: start', 'npm', true],
+    ['admin: dev:local', 'npm', false],
+    ['web: dev', 'npm', true],
+    ['web: test', 'npm', false],
+    ['backend', 'fastapi', true],
+    ['backend: pytest in tests', 'pytest', false],
+    ['billing', 'flask', true],
+    ['go build server', 'gobuild', true],
+    ['Run core-cli', 'cargo', true],
+    ['Run core', 'cargo', true],
+    ['Run migrate', 'cargo', true],
+  ], 'what is found, sorted by place; build and lint scripts, the root lint and node_modules are not');
+  assert.deepEqual(byName['web: dev'].config, {
+    name: 'web: dev', type: 'node', request: 'launch', runtimeExecutable: 'pnpm', runtimeArgs: ['run', 'dev'],
+    cwd: '${workspaceFolder}/apps/web', console: 'integratedTerminal', skipFiles: ['<node_internals>/**'],
+  }, 'pnpm from the root packageManager');
+  assert.deepEqual(byName.backend.config, {
+    name: 'backend', type: 'debugpy', request: 'launch', module: 'uvicorn', args: ['app.main:api', '--reload'], jinja: true,
+    cwd: '${workspaceFolder}/backend', python: '${workspaceFolder}/backend/.venv/bin/python',
+  }, 'FastAPI: module path from the project root, its venv');
+  assert.equal(byName.backend.where, 'backend/app/main.py');
+  assert.deepEqual(byName['backend: pytest in tests'].config.args, ['${workspaceFolder}/backend/tests']);
+  assert.deepEqual(byName.billing.config.env, { FLASK_APP: 'app.py', FLASK_DEBUG: '1' });
+  assert.equal(byName.billing.config.cwd, '${workspaceFolder}/billing');
+  assert.deepEqual(byName['admin-site'].config.program, '${workspaceFolder}/admin-site/manage.py');
+  assert.deepEqual((byName['Run core'].config.cargo as { args: string[] }).args, ['build', '--bin=core', '--package=core'], 'a member of the Cargo workspace');
+  assert.equal(byName['go build server'].config.program, '${workspaceFolder}/cmd/server');
+  for (const c of found) {
+    assert.equal(kindOf(c.config), c.kind, `${c.name} is recognized as ${c.kind}`);
+    assert.equal(signature(c.kind, c.config, P), c.key, `${c.name}: the key is its signature`);
+  }
+  // A configuration already in launch.json, written differently, is the same one.
+  const mine = { name: 'API', type: 'debugpy', request: 'launch', module: 'uvicorn', args: ['app.main:api', '--host', '0.0.0.0'], cwd: '${workspaceFolder}/backend' };
+  assert.equal(signature('fastapi', mine, P), byName.backend.key);
+  const ra = { name: "Debug executable 'core'", type: 'lldb', request: 'launch', cargo: { args: ['build', '--bin=core', '--package=core'], filter: { name: 'core', kind: 'bin' } } };
+  assert.equal(signature('cargo', ra, P), byName['Run core'].key);
+  assert.equal(signature('npm', { type: 'node', request: 'launch', runtimeExecutable: 'npm', runtimeArgs: ['run', 'dev'], cwd: '${workspaceFolder}/apps/web' }, P), byName['web: dev'].key);
+
+  // A standalone Cargo package outside the root gets its manifest; equal names get their place.
+  const solo = detectConfigurations({
+    folder: P,
+    files: {
+      [`${P}/svc/Cargo.toml`]: '[package]\nname = "svc"\n',
+      [`${P}/a/main.go`]: 'package main\nfunc main() {}\n', [`${P}/b/a/main.go`]: 'package main\nfunc main() {}\n',
+      [`${P}/package.json`]: JSON.stringify({ scripts: { dev: 'x' } }),
+    },
+    paths: [`${P}/svc/src/main.rs`, `${P}/yarn.lock`],
+  });
+  assert.deepEqual(solo.map((c) => c.name), ['go build a (a)', 'go build a (b/a)', 'dev', 'Run svc']);
+  assert.deepEqual((solo.find((c) => c.name === 'Run svc')!.config.cargo as { args: string[] }).args, ['build', '--bin=svc', '--manifest-path=${workspaceFolder}/svc/Cargo.toml']);
+  assert.equal(solo.find((c) => c.name === 'dev')!.config.runtimeExecutable, 'yarn');
+  assert.equal(solo.find((c) => c.name === 'dev')!.config.cwd, undefined, 'the root package needs no cwd');
+}
+
 // Command lines kept as strings stay as typed; required ports get their usual values.
 assert.equal(edit('node', nd, { args: '--name "a b"   c' }).args, '--name "a b"   c');
 assert.deepEqual(edit('pyremote', pr, { port: '' }).connect, { host: 'localhost', port: 5678 });
 assert.equal(edit('jvmremote', jr, { port: '' }).port, 5005);
 
-console.log('core tests passed');
+// ---------------------------------------------------------------- Python interpreters (src/python.ts), with fake ones
+async function interpreters(): Promise<void> {
+  if (process.platform === 'win32') return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jbrw-test-'));
+  try {
+    const fake = (exe: string, version: string, venv: boolean) => {
+      fs.mkdirSync(path.dirname(exe), { recursive: true });
+      fs.writeFileSync(exe, `#!/bin/sh\necho "Python ${version}"\n`, { mode: 0o755 });
+      if (venv) fs.writeFileSync(path.join(path.dirname(path.dirname(exe)), 'pyvenv.cfg'), 'home = /usr/bin\n');
+    };
+    fake(path.join(dir, 'backend/.venv/bin/python'), '3.12.1', true);
+    fake(path.join(dir, 'venv/bin/python'), '3.11.15', true);
+    fake(path.join(dir, 'tools/bin/python'), '3.10.2', false);
+    fs.mkdirSync(path.join(dir, 'node_modules/.venv/bin'), { recursive: true });
+    const found = await findInterpreters(dir);
+    const ours = found.filter((i) => i.path.startsWith(dir)).map((i) => [path.relative(dir, i.path), i.version, i.label.replace(dir, '<dir>')]);
+    assert.deepEqual(ours, [
+      ['venv/bin/python', '3.11.15', 'Python 3.11 virtualenv at <dir>/venv'],
+      ['backend/.venv/bin/python', '3.12.1', 'Python 3.12 virtualenv at <dir>/backend/.venv'],
+    ], 'the environments of the folder, then those of its projects');
+    // Picking a virtual environment folder, its bin, or the interpreter itself.
+    const exe = path.join(dir, 'backend/.venv/bin/python');
+    assert.equal(await resolveInterpreter(path.join(dir, 'backend/.venv')), exe);
+    assert.equal(await resolveInterpreter(path.join(dir, 'backend/.venv/bin')), exe);
+    assert.equal(await resolveInterpreter(exe), exe);
+    assert.equal(await resolveInterpreter(path.join(dir, 'backend')), undefined, 'a project folder is not an environment');
+    assert.equal((await describeInterpreter(path.join(dir, 'tools/bin/python')))?.label, `Python 3.10 interpreter at ${path.join(dir, 'tools/bin/python')}`);
+    assert.equal(await describeInterpreter(path.join(dir, 'nope/python')), undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+interpreters().then(() => console.log('core tests passed'), (e) => {
+  console.error(e);
+  process.exit(1);
+});
