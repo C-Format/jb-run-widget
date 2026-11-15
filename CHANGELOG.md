@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- **⌃⇧R / ⌃⇧D** (Ctrl+Shift+F10 / F9) run or debug what the caret is on, as in JetBrains IDEs: a Python script, the pytest test under the caret, a JavaScript or TypeScript file, a Go main package or test, a Rust binary or test. A configuration of launch.json that runs the same is used; otherwise a **temporary configuration** is made, listed under Temporary in the widget with a Save button. Also in the editor's context menu, and as "▷ Run | Debug" above Python's `if __name__ == "__main__":` and Go's `func main()`.
+- **Errors in the form**, as in JetBrains IDEs: a file that isn't there, a missing interpreter, a script package.json doesn't have. Run and Debug are off then; ⌃R on such a configuration says what is wrong instead of starting it.
+- **⌘F in the Run and Debug windows**: matches lit up, Enter / ⇧Enter through them, match case, regular expressions.
+
 ## 0.5.0
 
 - **Run and Debug windows**, as in JetBrains IDEs: a tab per started configuration (several instances: "Run (1)") with a green dot while it runs; Rerun and Stop, and in the Debug window Resume, Pause and the steps; the output with stderr in red, colors, and links to files with line numbers and to URLs; "Process finished with exit code N"; soft wrap, scroll to the end, Clear All. Keyboard input isn't supported there: `jbRunWidget.outputWindows` turns the windows off.

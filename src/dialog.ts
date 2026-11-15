@@ -6,11 +6,13 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { collectDebuggers } from './debuggers';
 import { detectInWorkspace } from './detect';
+import { disk } from './files';
 import type { Change } from './launchFile';
 import { ModalSize, ModalWindow } from './modal';
 import { describeInterpreter, detectAppIn, findInterpreters, resolveInterpreter } from './python';
 import type { Runner } from './runner';
 import type { DialogConfig, DialogState, FromDialog, Interpreter } from './shared/protocol';
+import { validateConfiguration } from './shared/validate';
 import { type ConfigStore, configKey, launchUri } from './store';
 import { parse } from 'jsonc-parser';
 
@@ -59,7 +61,8 @@ export class ConfigurationsDialog implements vscode.Disposable {
     const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => ({ path: f.uri.fsPath, name: f.name }));
     this.ids.clear();
     const running = new Set(this.runner.runningKeys());
-    const configs: DialogConfig[] = this.store.configs.map((c, i) => {
+    // Temporary configurations (⌃⇧R) aren't in launch.json: they have no place here.
+    const configs: DialogConfig[] = this.store.configs.filter((c) => !c.temporary).map((c, i) => {
       const id = `c${i}`;
       this.ids.set(id, c.key);
       return {
@@ -190,6 +193,9 @@ export class ConfigurationsDialog implements vscode.Disposable {
         break;
       case 'detect':
         this.window.post({ type: 'detected', folders: await detectInWorkspace() });
+        break;
+      case 'validate':
+        this.window.post({ type: 'validated', id: m.id, ...validateConfiguration(m.kind, m.config, m.folderPath, disk) });
         break;
       case 'browse': {
         const current = m.current && path.isAbsolute(m.current) ? m.current : m.folderPath;

@@ -91,6 +91,8 @@ export type ToDialog =
   /** `interpreter`: the Python interpreter that was picked (a file, or found in the picked folder). */
   | { type: 'browsed'; requestId: number; path: string; interpreter?: Interpreter }
   | { type: 'detected'; folders: DetectedFolder[] }
+  /** What is wrong with a configuration (src/shared/validate.ts). */
+  | { type: 'validated'; id: string; error?: string; warning?: string }
   | { type: 'error'; message: string };
 
 export type FromDialog =
@@ -112,5 +114,6 @@ export type FromDialog =
   /** `kind` 'any': a file or a folder; 'interpreter': a Python executable or a virtual environment folder. */
   | { type: 'browse'; requestId: number; kind: 'file' | 'folder' | 'any' | 'interpreter'; current: string; folderPath: string }
   | { type: 'detect' }
+  | { type: 'validate'; id: string; folderPath: string; kind: Kind; config: LaunchConfig }
   | { type: 'installExtension'; id: string }
   | { type: 'openLaunchJson'; folderPath: string };

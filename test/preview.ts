@@ -186,7 +186,8 @@ window.__onPost = (m) => { if (m.type === 'save') sent.push(m); };
 })();
 `;
 
-function page(name: string, s: DialogState, script = ''): void {
+/** `problems`: what the extension answers about configurations, by name (errors under the form). */
+function page(name: string, s: DialogState, script = '', problems: Record<string, { error?: string; warning?: string }> = {}): void {
   const html = `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <link rel="stylesheet" href="file://${root}/media/dialog.css">
 <style>:root{${vars}
@@ -204,6 +205,7 @@ const api = {
     if (m.type === 'detectApp') window.postMessage({ type: 'detectedApp', file: m.file, app: 'app' }, '*');
     if (m.type === 'readScripts') window.postMessage({ type: 'scripts', file: m.file, scripts: STATE.scripts[m.file] ?? null }, '*');
     if (m.type === 'detect') setTimeout(() => window.postMessage({ type: 'detected', folders: ${JSON.stringify(DETECTED)} }, '*'), 20);
+    if (m.type === 'validate') window.postMessage({ type: 'validated', id: m.id, ...(${JSON.stringify(problems)}[m.config.name] ?? {}) }, '*');
   },
 };
 window.acquireVsCodeApi = () => api;
@@ -221,6 +223,7 @@ page('menu-more', state(at('fastapi')), `${HELPERS}(async () => { await wait(300
 page('menu-filter', state(at('fastapi')), `${HELPERS}(async () => { await wait(300); click('#addBtn'); await wait(30); key('t'); key('e'); key('s'); key('t'); })();`);
 page('npm-combo', state(at('npm')), `${HELPERS}(async () => { await wait(300); click('[data-combo="script"]'); })();`);
 page('detect', state(at('fastapi')), `${HELPERS}(async () => { await wait(300); click('#findBtn'); })();`);
+page('fastapi-error', state(at('fastapi')), '', { Run: { error: `Application file not found: ${folder}/app/asgi.py` } });
 // No configurations yet: the dialog looks for them by itself.
 page('empty', state(0, allDebuggers, false));
 page('interact', state(at('fastapi')), INTERACT);
@@ -277,6 +280,19 @@ windowPage('window-debug', 'debug', {
     out('Performing system checks...\n\nSystem check identified no issues (0 silenced).\nNovember 15, 2026 - 18:53:15\nDjango version 4.2.16, using settings \'portal.settings\'\n')] },
 });
 windowPage('window-empty', 'run', { type: 'init', mode: 'run', tabs: [], content: {} });
+// ⌘F, "INFO": every match lit, the current one apart, "1 of N".
+windowPage('window-find', 'run', {
+  type: 'init', mode: 'run', active: 'r1',
+  tabs: [{ id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false }],
+  content: { r1: uvicorn(8000) },
+}, `setTimeout(() => {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true }));
+  const input = document.getElementById('findInput');
+  input.value = 'INFO';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  document.getElementById('out').textContent = document.getElementById('findCount').textContent;
+}, 300);`);
 // Clicks: a URL, a traceback file, Up to the previous file link, Rerun, the middle button on a tab.
 windowPage('window-interact', 'run', {
   type: 'init', mode: 'run', active: 'r1',

@@ -138,6 +138,51 @@ exports.run = async () => {
       check('Run window: the Python script\'s output, and its exit code', pyTab && times(pyTab.text, 'python done') === 1 && /exit code 0/.test(pyTab.text), pyTab);
     }
 
+    // ⌃⇧R on a file launch.json has no configuration for: a temporary one, run, its output in the Run window.
+    const open = async (file, line) => {
+      const editor = await vscode.window.showTextDocument(vscode.Uri.file(path.join(ws, file)));
+      editor.selection = new vscode.Selection(line, 0, line, 0);
+      return editor;
+    };
+    await open('tools/hello.js', 0);
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.runContext');
+    s = await until(() => sessionOf('hello.js', n));
+    check('⌃⇧R runs the file at hand as a temporary configuration', s && s.configuration.noDebug === true, started.slice(n).map((x) => x.configuration.name));
+    check('…its session ends with the program', await until(() => s && ended.has(s.id)));
+    const helloTab = await until(async () => {
+      const t = await tabNamed('hello.js', 'run');
+      return t && !t.running ? t : undefined;
+    }, 10000);
+    check('…with its output in the Run window', helloTab && times(helloTab.text, 'hello from a temporary configuration') === 1, helloTab);
+    check('…and not in launch.json', !launch().configurations.some((c) => c.name === 'hello.js'));
+    await vscode.commands.executeCommand('jbRunWidget.saveTemporary');
+    check('Save Temporary Configuration puts it into launch.json',
+      await until(() => launch().configurations.some((c) => c.name === 'hello.js' && c.program === '${workspaceFolder}/tools/hello.js')), names());
+
+    // ⌃⇧R on a file launch.json has a configuration for: that configuration.
+    await open('quick.js', 0);
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.runContext');
+    s = await until(() => started.slice(n)[0]);
+    check('⌃⇧R uses the configuration of launch.json that runs the same file', s?.configuration.name === 'Node: quick', s?.configuration.name);
+    await until(() => s && ended.has(s.id));
+
+    // "▷ Run | Debug" above `if __name__ == "__main__":`.
+    // (The command needs the document loaded.)
+    const entry = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(ws, 'tools/entry.py')));
+    const lenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', entry.uri);
+    const ours = (lenses ?? []).filter((l) => l.command?.command?.startsWith('jbRunWidget.'));
+    check('"▷ Run \'entry\' | Debug" above if __name__ == "__main__"',
+      ours.length === 2 && ours[0].range.start.line === 4 && /Run 'entry'/.test(ours[0].command.title), ours.map((l) => [l.range.start.line, l.command.title]));
+
+    // A configuration whose file isn't there doesn't start (it says why instead).
+    n = started.length;
+    void vscode.commands.executeCommand('jbRunWidget.run', 'Broken');
+    await sleep(2000);
+    check('a configuration with a missing file doesn\'t start the debugger', started.length === n, started.slice(n).map((x) => x.configuration.name));
+    await vscode.commands.executeCommand('notifications.clearAll');
+
     // A name that isn't there starts nothing.
     n = started.length;
     await vscode.commands.executeCommand('jbRunWidget.run', 'No such configuration');

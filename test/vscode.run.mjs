@@ -40,6 +40,9 @@ function makeWorkspace(dir) {
   // Run configurations of PyCharm / WebStorm, to come over by themselves (see vscode.itest.cjs).
   write('.idea/workspace.xml', jetbrainsWorkspace(''));
   write('quick.js', "console.log('quick done');\n");
+  // ⌃⇧R: a file without a configuration, and a Python entry point for "▷ Run".
+  write('tools/hello.js', "console.log('hello from a temporary configuration');\n");
+  write('tools/entry.py', "def main():\n    print('entry')\n\n\nif __name__ == \"__main__\":\n    main()\n");
   write('long.js', "setInterval(() => {}, 1000);\nconsole.log('long started');\n");
   write('quick.py', "print('python done')\n");
   write('package.json', JSON.stringify({ name: 'ws', private: true, scripts: { quick: 'node quick.js' } }, null, 2));
@@ -52,6 +55,8 @@ function makeWorkspace(dir) {
       { name: 'Node: long', type: 'node', request: 'launch', program: '${workspaceFolder}/long.js', skipFiles },
       { name: 'npm: quick', type: 'node', request: 'launch', runtimeExecutable: 'npm', runtimeArgs: ['run', 'quick'], console: 'integratedTerminal', skipFiles },
       { name: 'Attach', type: 'node', request: 'attach', port: 9339, skipFiles },
+      // A file that isn't there: it doesn't start, it says so.
+      { name: 'Broken', type: 'node', request: 'launch', program: '${workspaceFolder}/missing.js', skipFiles },
       // The interpreter as the form writes it when one is chosen: no waiting for interpreter discovery.
       { name: 'Python: quick', type: 'debugpy', request: 'launch', program: '${workspaceFolder}/quick.py', console: 'integratedTerminal', python },
     ],

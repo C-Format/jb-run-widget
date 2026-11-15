@@ -6,6 +6,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { applyChanges, minimalEdit, readLaunch } from '../src/launchFile';
 import { AnsiParser, findLinks } from '../src/shared/ansi';
+import { contextConfiguration, entryPoints } from '../src/shared/context';
+import { type FileSystem, validateConfiguration } from '../src/shared/validate';
 import { describeInterpreter, findInterpreters, resolveInterpreter } from '../src/python';
 import {
   commonFromConfig, commonToConfig, detectFastApiApp, fastApiFromConfig, fastApiToConfig, joinArgs, type LaunchConfig,
@@ -589,6 +591,98 @@ assert.equal(edit('jvmremote', jr, { port: '' }).port, 5005);
   assert.deepEqual(links('see app.py:7 and file:///home/u/x.mjs:3:7'), [['app.py:7', 'app.py:7'], ['/home/u/x.mjs:3:7', '/home/u/x.mjs:3:7']]);
   assert.deepEqual(links('debugpy listening on 127.0.0.1:54382 at 12:30:45, Django version 4.2.16, settings.base:1'), [], 'addresses, times, versions');
   assert.deepEqual(links('docs (https://x.dev/a_(b)), more: https://y.dev/c.'), [['https://x.dev/a_(b)', 'https://x.dev/a_(b)'], ['https://y.dev/c', 'https://y.dev/c']]);
+}
+
+// ---------------------------------------------------------------- ⌃⇧R: what the caret is on (src/shared/context.ts)
+{
+  const P = '/w/app';
+  const at = (file: string, text: string, line: number, cargo?: { dir: string; name: string; member: boolean }) =>
+    contextConfiguration({ file: `${P}/${file}`, text, line, folder: P, cargo });
+  const lineOf = (text: string, what: string) => text.split('\n').findIndex((l) => l.includes(what));
+
+  // Python script: its folder and the project on PYTHONPATH, as PyCharm does; at the root, as it is.
+  assert.deepEqual(at('tools/seed.py', 'print(1)\n', 0), { kind: 'python', name: 'seed', config: {
+    name: 'seed', type: 'debugpy', request: 'launch', program: '${workspaceFolder}/tools/seed.py', console: 'integratedTerminal',
+    cwd: '${workspaceFolder}/tools', env: { PYTHONPATH: '${workspaceFolder}' } } });
+  assert.deepEqual(at('main.py', 'x = 1\n', 0)?.config, { name: 'main', type: 'debugpy', request: 'launch', program: '${workspaceFolder}/main.py', console: 'integratedTerminal' });
+  assert.equal(at('checks.py', 'def test_db():\n    pass\n', 1)?.kind, 'python', 'test functions in a file pytest wouldn\'t pick up: a script');
+
+  // pytest: the test under the caret, its class, the class, the whole file.
+  const tests = [
+    'import pytest', '', 'def helper():', '    return 1', '', 'def test_login():', '    assert helper()', '',
+    'class TestCart:', '    def setup_method(self):', '        pass', '', '    def test_add(self):', '        assert True', '',
+  ].join('\n');
+  const pt = (line: number) => at('tests/test_shop.py', tests, line);
+  assert.deepEqual([pt(lineOf(tests, 'assert helper()'))?.name, pt(lineOf(tests, 'assert helper()'))?.config.args], ['pytest for test_shop.test_login', ['${workspaceFolder}/tests/test_shop.py::test_login']]);
+  assert.deepEqual(pt(lineOf(tests, 'assert True'))?.config.args, ['${workspaceFolder}/tests/test_shop.py::TestCart::test_add']);
+  assert.equal(pt(lineOf(tests, 'pass'))?.name, 'pytest for test_shop.TestCart', 'a helper method of a test class: the class');
+  assert.equal(pt(lineOf(tests, 'return 1'))?.name, 'pytest in test_shop.py', 'a helper function: the file');
+  assert.equal(pt(0)?.name, 'pytest in test_shop.py');
+
+  // JavaScript and TypeScript files; not tests or declarations.
+  assert.deepEqual(at('src/server.ts', 'console.log(1)\n', 0)?.config, { name: 'server.ts', type: 'node', request: 'launch', program: '${workspaceFolder}/src/server.ts', skipFiles: ['<node_internals>/**'] });
+  assert.equal(at('src/a.test.ts', '', 0), undefined);
+  assert.equal(at('src/types.d.ts', '', 0), undefined);
+
+  // Go: the main package, the test under the caret, all the tests of the package.
+  assert.deepEqual(at('cmd/server/main.go', 'package main\n\nfunc main() {\n}\n', 3)?.config, { name: 'go build server', type: 'go', request: 'launch', mode: 'auto', program: '${workspaceFolder}/cmd/server' });
+  assert.equal(at('lib/util.go', 'package lib\n\nfunc main() {}\n', 0), undefined);
+  const gotests = 'package auth\n\nimport "testing"\n\nfunc TestLogin(t *testing.T) {\n\tt.Log(1)\n}\n\nfunc helper() {}\n';
+  assert.deepEqual(at('auth/auth_test.go', gotests, lineOf(gotests, 't.Log'))?.config, {
+    name: 'TestLogin in auth', type: 'go', request: 'launch', mode: 'test', program: '${workspaceFolder}/auth', args: ['-test.run', '^TestLogin$'] });
+  assert.equal(at('auth/auth_test.go', gotests, lineOf(gotests, 'helper'))?.name, 'go test auth');
+
+  // Rust: a binary, the test under the caret, the tests of the library; the package of a workspace.
+  const cargo = { dir: P, name: 'engine', member: false };
+  const cargoArgs = (r: ReturnType<typeof at>) => [r?.name, (r?.config.cargo as { args: string[] } | undefined)?.args, r?.config.args];
+  assert.deepEqual(cargoArgs(at('src/main.rs', 'fn main() {\n}\n', 0, cargo)), ['Run engine', ['build', '--package', 'engine', '--bin', 'engine'], undefined]);
+  const rust = 'pub fn add(a: i32) -> i32 { a }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(1, 1);\n    }\n}\n';
+  assert.deepEqual(cargoArgs(at('src/math.rs', rust, lineOf(rust, 'assert_eq')!, cargo)), ['Test adds', ['test', '--no-run', '--package', 'engine', '--lib'], ['adds']]);
+  assert.deepEqual(cargoArgs(at('src/math.rs', rust, 0, cargo)), ['Test math', ['test', '--no-run', '--package', 'engine', '--lib'], undefined]);
+  assert.deepEqual(cargoArgs(at('svc/src/bin/migrate.rs', 'fn main() {}\n', 0, { dir: `${P}/svc`, name: 'svc', member: false })),
+    ['Run migrate', ['build', '--manifest-path', '${workspaceFolder}/svc/Cargo.toml', '--bin', 'migrate'], undefined], 'a package outside the root: its manifest');
+  assert.equal(at('src/main.rs', 'fn main() {}\n', 0), undefined, 'no Cargo package');
+  for (const r of [at('src/main.rs', 'fn main() {\n}\n', 0, cargo), at('tools/seed.py', '', 0), pt(6)]) assert.equal(kindOf(r!.config), r!.kind);
+
+  // "▷ Run | Debug" lines.
+  assert.deepEqual(entryPoints('a.py', 'import x\n\nif __name__ == "__main__":\n    main()\n'), [2]);
+  assert.deepEqual(entryPoints('cmd/main.go', 'package main\n\nfunc main() {\n}\n'), [2]);
+  assert.deepEqual(entryPoints('lib.go', 'package lib\nfunc main() {}\n'), []);
+}
+
+// ---------------------------------------------------------------- errors in the form (src/shared/validate.ts)
+{
+  const P = '/w/app';
+  const files: Record<string, string> = {
+    [`${P}/venv/bin/python`]: '', [`${P}/app/main.py`]: 'app = FastAPI()', [`${P}/manage.py`]: '', [`${P}/tests/test_a.py`]: '',
+    [`${P}/web/package.json`]: JSON.stringify({ scripts: { dev: 'vite' } }), [`${P}/src/index.js`]: '',
+  };
+  const dirs = new Set([P, `${P}/tests`, `${P}/web`, `${P}/cmd/server`, `${P}/app`]);
+  const fsys: FileSystem = { isFile: (p) => p in files, isDir: (p) => dirs.has(p), read: (p) => files[p], home: '/Users/me' };
+  const check = (kind: Kind, c: LaunchConfig) => validateConfiguration(kind, c, P, fsys);
+  const py = { type: 'debugpy', request: 'launch' };
+  assert.deepEqual(check('python', { ...py, program: '${file}' }), {}, '${file} is known only when it runs');
+  assert.deepEqual(check('python', { ...py, program: '${workspaceFolder}/gone.py' }), { error: `Script file not found: ${P}/gone.py` });
+  assert.deepEqual(check('python', { ...py, module: 'alembic', python: '${workspaceFolder}/venv/bin/python' }), {});
+  assert.deepEqual(check('python', { ...py, module: 'alembic', python: '${workspaceFolder}/.venv/bin/python' }), { error: `Python interpreter not found: ${P}/.venv/bin/python` });
+  assert.deepEqual(check('python', { ...py, module: 'x', cwd: '${workspaceFolder}/nope', envFile: '${workspaceFolder}/.env' }),
+    { error: `Working directory not found: ${P}/nope`, warning: `Env file not found: ${P}/.env` });
+  assert.deepEqual(check('fastapi', { ...py, module: 'uvicorn', args: ['app.main:app'] }), {});
+  assert.deepEqual(check('fastapi', { ...py, module: 'uvicorn', args: ['api.main:app'] }), { error: `Application file not found: ${P}/api/main.py` });
+  assert.deepEqual(check('fastapi', { ...py, module: 'uvicorn', args: ['--reload'] }), { error: 'Specify the application file' });
+  assert.deepEqual(check('django', { ...py, program: '${workspaceFolder}/manage.py', args: ['runserver'] }), {});
+  assert.deepEqual(check('pytest', { ...py, module: 'pytest', args: ['${workspaceFolder}/tests/test_a.py::test_x'] }), {}, 'a test in a file that is there');
+  assert.deepEqual(check('pytest', { ...py, module: 'pytest', args: ['${workspaceFolder}/spec'] }), { error: `Test target not found: ${P}/spec` });
+  const npmc = { type: 'node', request: 'launch', runtimeExecutable: 'npm', cwd: '${workspaceFolder}/web' };
+  assert.deepEqual(check('npm', { ...npmc, runtimeArgs: ['run', 'dev'] }), {});
+  assert.deepEqual(check('npm', { ...npmc, runtimeArgs: ['run', 'start'] }), { error: "No script 'start' in web/package.json" });
+  assert.deepEqual(check('npm', { ...npmc, cwd: '${workspaceFolder}/api', runtimeArgs: ['run', 'dev'] }).error, `Working directory not found: ${P}/api`);
+  assert.deepEqual(check('node', { type: 'node', request: 'launch', program: '${workspaceFolder}/src/index.js', runtimeExecutable: 'nodemon' }), {}, 'a runtime on PATH');
+  assert.deepEqual(check('node', { type: 'node', request: 'launch', program: '${workspaceFolder}/src/main.js' }), { error: `JavaScript file not found: ${P}/src/main.js` });
+  assert.deepEqual(check('gobuild', { type: 'go', request: 'launch', mode: 'auto', program: '${workspaceFolder}/cmd/server' }), {});
+  assert.deepEqual(check('gotest', { type: 'go', request: 'launch', mode: 'test', program: '${workspaceFolder}/pkg' }), { error: `Directory not found: ${P}/pkg` });
+  assert.deepEqual(check('java', { type: 'java', request: 'launch' }), { error: 'Specify the main class' });
+  assert.deepEqual(check('other', { type: 'cppdbg', request: 'launch', cwd: '${workspaceFolder}' }), {});
 }
 
 // ---------------------------------------------------------------- Python interpreters (src/python.ts), with fake ones

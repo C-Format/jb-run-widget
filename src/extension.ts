@@ -1,10 +1,11 @@
 import * as vscode from 'vscode';
 import { detectInWorkspace } from './detect';
 import { Consoles } from './consoles';
+import { type ContextTarget, EntryLens, runContext } from './context';
 import { ConfigurationsDialog } from './dialog';
 import { JetBrainsImport } from './jetbrains';
 import { type Mode, Runner } from './runner';
-import { ConfigStore } from './store';
+import { ConfigStore, type RunConfig } from './store';
 import { RunWidget } from './widget';
 
 export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
@@ -16,6 +17,8 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   const consoles = new Consoles(ctx, store);
   runner.consoles = consoles;
   consoles.restart = (c, mode, tab) => runner.start(c, mode, tab);
+  runner.edit = (c) => dialog.show(c.key);
+  const lens = new EntryLens();
   const cmd = (id: string, fn: (...args: any[]) => unknown) => vscode.commands.registerCommand(id, fn);
 
   /** `name`: a configuration to select first (a keybinding's "args"); editor title buttons pass a URI instead. */
@@ -33,12 +36,19 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
     const picked = await widget.pick(mode);
     if (picked === 'edit') return dialog.show();
     if (!picked) return;
+    if (picked.save) return saveTemporary(picked.config);
     await store.select(picked.config);
     if (picked.mode) await runner.start(picked.config, picked.mode);
   };
 
+  /** A temporary configuration (⌃⇧R) into launch.json, staying selected. */
+  const saveTemporary = async (c: RunConfig | undefined) => {
+    const saved = c?.temporary ? await store.saveTemporary(c) : undefined;
+    if (saved) await store.select(saved);
+  };
+
   ctx.subscriptions.push(
-    store, runner, widget, dialog, jetbrains, consoles,
+    store, runner, widget, dialog, jetbrains, consoles, lens,
     // For tests: what the Run and Debug windows show (not in the command palette).
     cmd('jbRunWidget._windows', () => consoles.snapshot()),
     vscode.window.registerCustomEditorProvider(ConfigurationsDialog.viewType, dialog.window.provider, {
@@ -60,6 +70,14 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
     cmd('jbRunWidget.runChoose', () => choose('run')),
     cmd('jbRunWidget.debugChoose', () => choose('debug')),
     cmd('jbRunWidget.editConfigurations', () => dialog.show()),
+    // ⌃⇧R / ⌃⇧D: what the caret is on; "▷ Run | Debug" above a line passes the file and the line.
+    cmd('jbRunWidget.runContext', (at?: ContextTarget) => runContext(store, runner, 'run', at)),
+    cmd('jbRunWidget.debugContext', (at?: ContextTarget) => runContext(store, runner, 'debug', at)),
+    cmd('jbRunWidget.saveTemporary', () => saveTemporary(store.selected)),
+    vscode.languages.registerCodeLensProvider([{ scheme: 'file', language: 'python' }, { scheme: 'file', language: 'go' }], lens),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('jbRunWidget.codeLens')) lens.refresh();
+    }),
     // Opens the dialog on what was found; also returns it (for tests and other extensions).
     cmd('jbRunWidget.findConfigurations', async () => {
       await dialog.show(undefined, true);

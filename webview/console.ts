@@ -58,6 +58,15 @@ $('app').innerHTML = `
     <span class="sep"></span>
     <button class="link" id="variables" title="Threads, variables and the call stack are in the Run and Debug view">${icon('variable-group')}Threads &amp; Variables</button>` : ''}
   </div>
+  <div class="find" id="find" hidden>
+    ${icon('search', 'find-icon')}<input class="find-input" id="findInput" placeholder="Find" spellcheck="false">
+    <span class="find-count" id="findCount"></span>
+    ${button('findPrev', 'arrow-up', 'Previous Occurrence (⇧Enter)')}
+    ${button('findNext', 'arrow-down', 'Next Occurrence (Enter)')}
+    ${button('findCase', 'case-sensitive', 'Match Case')}
+    ${button('findRegex', 'regex', 'Regex')}
+    ${button('findClose', 'close', 'Close (Esc)')}
+  </div>
   <div class="main">
     <div class="side">
       ${button('up', 'arrow-up', 'Previous File Link')}
@@ -127,6 +136,7 @@ function select(id: string): void {
   renderTabs();
   const out = outputs.get(id);
   if (out?.follow) scrollToEnd(out);
+  if (!$('find').hidden) search();
 }
 
 const withActive = (fn: (id: string) => void) => () => {
@@ -154,6 +164,8 @@ $('end').addEventListener('click', withActive((id) => {
 }));
 
 $('clear').addEventListener('click', withActive((id) => {
+  matches = [];
+  paint();
   const out = outputs.get(id);
   if (out) {
     out.el.textContent = '';
@@ -313,6 +325,153 @@ $('outs').addEventListener('click', (e) => {
   const a = (e.target as HTMLElement).closest<HTMLElement>('a.link');
   // Selecting text over a link doesn't open it.
   if (a && !String(window.getSelection() ?? '')) openLink(a);
+});
+
+// ---------------------------------------------------------------- ⌘F: find in the output, as in JetBrains' console
+
+const findInput = $('findInput') as HTMLInputElement;
+let matches: Range[] = [];
+let current = -1;
+let matchCase = false;
+let regex = false;
+type Registry = { set(name: string, h: unknown): void; delete(name: string): void };
+const registry = (CSS as unknown as { highlights?: Registry }).highlights;
+const HighlightType = (window as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
+
+function openFind(): void {
+  $('find').hidden = false;
+  const selected = String(window.getSelection() ?? '');
+  if (selected && !selected.includes('\n')) findInput.value = selected;
+  findInput.focus();
+  findInput.select();
+  search();
+}
+
+function closeFind(): void {
+  $('find').hidden = true;
+  matches = [];
+  current = -1;
+  paint();
+}
+
+/** Every match in the output of the active tab, as ranges over its text (they may cross colored spans). */
+function search(): void {
+  matches = [];
+  current = -1;
+  const out = active ? outputs.get(active) : undefined;
+  const query = findInput.value;
+  findInput.classList.remove('invalid');
+  let re: RegExp | undefined;
+  if (out && query) {
+    try {
+      re = new RegExp(regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), matchCase ? 'g' : 'gi');
+    } catch {
+      findInput.classList.add('invalid');
+    }
+  }
+  if (out && re) {
+    for (const line of out.el.children) {
+      const nodes: Text[] = [];
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+      const text = nodes.map((n) => n.data).join('');
+      re.lastIndex = 0;
+      for (let m = re.exec(text); m && matches.length < 5000; m = re.exec(text)) {
+        if (!m[0]) {
+          re.lastIndex++;
+          continue;
+        }
+        matches.push(rangeOf(nodes, m.index, m.index + m[0].length));
+      }
+    }
+    // The first match from what is on screen down, as the find of an editor starts at the caret.
+    const top = out.el.getBoundingClientRect().top;
+    current = matches.length ? Math.max(0, matches.findIndex((r) => r.getBoundingClientRect().top >= top)) : -1;
+  }
+  paint();
+  reveal();
+}
+
+function rangeOf(nodes: Text[], start: number, end: number): Range {
+  const range = document.createRange();
+  let pos = 0;
+  for (const n of nodes) {
+    const next = pos + n.data.length;
+    if (start >= pos && start <= next) range.setStart(n, start - pos);
+    if (end >= pos && end <= next) {
+      range.setEnd(n, end - pos);
+      break;
+    }
+    pos = next;
+  }
+  return range;
+}
+
+function paint(): void {
+  if (registry && HighlightType) {
+    registry.set('find', new HighlightType(...matches));
+    registry.set('find-current', current >= 0 ? new HighlightType(matches[current]) : new HighlightType());
+  }
+  const count = $('findCount');
+  count.textContent = !findInput.value ? '' : matches.length ? `${current + 1} of ${matches.length}${matches.length >= 5000 ? '+' : ''}` : 'No results';
+  count.classList.toggle('none', !!findInput.value && !matches.length);
+  $('findCase').classList.toggle('on', matchCase);
+  $('findRegex').classList.toggle('on', regex);
+}
+
+function reveal(): void {
+  const out = active ? outputs.get(active) : undefined;
+  const range = matches[current];
+  if (!out || !range) return;
+  const box = out.el.getBoundingClientRect();
+  const at = range.getBoundingClientRect();
+  if (at.top < box.top || at.bottom > box.bottom) out.el.scrollTop += at.top - box.top - out.el.clientHeight / 2;
+  if (at.left < box.left || at.right > box.right) out.el.scrollLeft += at.left - box.left - out.el.clientWidth / 2;
+  out.follow = false;
+  updateButtons();
+}
+
+function step(by: 1 | -1): void {
+  if (!matches.length) return;
+  current = (current + by + matches.length) % matches.length;
+  paint();
+  reveal();
+}
+
+findInput.addEventListener('input', search);
+findInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    step(e.shiftKey ? -1 : 1);
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    closeFind();
+  }
+});
+$('findNext').addEventListener('click', () => step(1));
+$('findPrev').addEventListener('click', () => step(-1));
+$('findClose').addEventListener('click', closeFind);
+$('findCase').addEventListener('click', () => {
+  matchCase = !matchCase;
+  search();
+});
+$('findRegex').addEventListener('click', () => {
+  regex = !regex;
+  search();
+});
+
+document.addEventListener('keydown', (e) => {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && !e.altKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    openFind();
+  } else if (mod && e.key.toLowerCase() === 'g' && !$('find').hidden) {
+    e.preventDefault();
+    step(e.shiftKey ? -1 : 1);
+  } else if (e.key === 'Escape' && !$('find').hidden) {
+    e.preventDefault();
+    closeFind();
+  }
 });
 
 // ---------------------------------------------------------------- messages

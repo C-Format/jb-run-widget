@@ -22,6 +22,13 @@ export function kindIcon(c: RunConfig): string {
 
 const runnable = (c: RunConfig) => canRun(c.config, c.section);
 
+/** A configuration picked in the list: to select, to start (`mode`), or to save (a temporary one). */
+export interface Picked {
+  config: RunConfig;
+  mode?: 'run' | 'debug';
+  save?: boolean;
+}
+
 export function displayName(c: RunConfig, all: readonly RunConfig[]): string {
   const clash = all.some((o) => o !== c && o.name === c.name);
   return clash && c.folder ? `${c.name} (${c.folder.name})` : c.name;
@@ -62,6 +69,7 @@ export class RunWidget implements vscode.Disposable {
     const c = this.store.selected;
     void vscode.commands.executeCommand('setContext', 'jbRunWidget.hasConfig', !!c);
     void vscode.commands.executeCommand('setContext', 'jbRunWidget.canRun', !!c && runnable(c));
+    void vscode.commands.executeCommand('setContext', 'jbRunWidget.selectedTemporary', !!c?.temporary);
     void vscode.commands.executeCommand('setContext', 'jbRunWidget.running', this.runner.isRunning(c));
     void vscode.commands.executeCommand('setContext', 'jbRunWidget.anyRunning', this.runner.anyRunning);
     const hasFolders = !!vscode.workspace.workspaceFolders?.length;
@@ -80,7 +88,7 @@ export class RunWidget implements vscode.Disposable {
     this.selector.command = 'jbRunWidget.select';
     this.selector.text = `$(${kindIcon(c)}) ${name} $(chevron-down)`;
     this.selector.tooltip = new vscode.MarkdownString(
-      `**${escape(name)}**${running ? ` — ${mode === 'debug' ? 'debugging' : 'running'}` : ''}\n\nClick to choose a configuration`);
+      `**${escape(name)}**${c.temporary ? ' (temporary)' : ''}${running ? ` — ${mode === 'debug' ? 'debugging' : 'running'}` : ''}\n\nClick to choose a configuration`);
     // Like JetBrains: while it runs, Run becomes Rerun and Stop appears.
     this.run.text = running && mode === 'run' ? '$(debug-rerun)' : '$(play)';
     this.run.tooltip = running && mode === 'run' ? `Rerun '${name}'` : `Run '${name}'`;
@@ -98,17 +106,23 @@ export class RunWidget implements vscode.Disposable {
   }
 
   /** JetBrains' configuration popup: pick to select; the item buttons run or debug right away. */
-  async pick(action?: 'run' | 'debug'): Promise<{ config: RunConfig; mode?: 'run' | 'debug' } | 'edit' | undefined> {
+  async pick(action?: 'run' | 'debug'): Promise<Picked | 'edit' | undefined> {
     type Item = vscode.QuickPickItem & { config?: RunConfig; edit?: boolean };
     const runBtn = { iconPath: new vscode.ThemeIcon('play', GREEN), tooltip: 'Run' };
     const debugBtn = { iconPath: new vscode.ThemeIcon('debug-alt', GREEN), tooltip: 'Debug' };
+    const saveBtn = { iconPath: new vscode.ThemeIcon('save'), tooltip: 'Save Configuration' };
     const selected = this.store.selected;
     const items: Item[] = [];
     let lastFolder: string | undefined;
+    let temporary = false;
     const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
     for (const c of this.store.configs) {
       if ((c.config.presentation as { hidden?: boolean } | undefined)?.hidden) continue;
-      if (multiRoot && c.folderPath !== lastFolder) {
+      // The temporary ones (⌃⇧R) last, as JetBrains lists them.
+      if (c.temporary && !temporary) {
+        items.push({ label: 'Temporary', kind: vscode.QuickPickItemKind.Separator });
+        temporary = true;
+      } else if (!c.temporary && multiRoot && c.folderPath !== lastFolder) {
         items.push({ label: c.folder?.name ?? 'Workspace', kind: vscode.QuickPickItemKind.Separator });
         lastFolder = c.folderPath;
       }
@@ -118,7 +132,7 @@ export class RunWidget implements vscode.Disposable {
         description: [c === selected ? 'current' : '', running ? (this.runner.modeOf(c) === 'debug' ? '● debugging' : '● running') : '']
           .filter(Boolean).join(' · '),
         config: c,
-        buttons: action ? [] : runnable(c) ? [runBtn, debugBtn] : [debugBtn],
+        buttons: [...(action ? [] : runnable(c) ? [runBtn, debugBtn] : [debugBtn]), ...(c.temporary ? [saveBtn] : [])],
       });
     }
     items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
@@ -129,14 +143,14 @@ export class RunWidget implements vscode.Disposable {
     qp.placeholder = action === 'run' ? 'Run configuration' : action === 'debug' ? 'Debug configuration' : 'Select a run/debug configuration';
     qp.activeItems = items.filter((i) => i.config && i.config === selected);
     return new Promise((resolve) => {
-      let result: { config: RunConfig; mode?: 'run' | 'debug' } | 'edit' | undefined;
+      let result: Picked | 'edit' | undefined;
       qp.onDidAccept(() => {
         const item = qp.selectedItems[0];
         result = item?.edit ? 'edit' : item?.config ? { config: item.config, mode: action } : undefined;
         qp.hide();
       });
       qp.onDidTriggerItemButton((e) => {
-        if (e.item.config) result = { config: e.item.config, mode: e.button === runBtn ? 'run' : 'debug' };
+        if (e.item.config) result = e.button === saveBtn ? { config: e.item.config, save: true } : { config: e.item.config, mode: e.button === runBtn ? 'run' : 'debug' };
         qp.hide();
       });
       qp.onDidHide(() => {

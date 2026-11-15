@@ -120,7 +120,10 @@ document.getElementById('app')!.innerHTML = `
       <div class="tree" id="tree" tabindex="0"></div>
     </aside>
     <div class="vsplit" id="vsplit"></div>
-    <main class="pane" id="pane"></main>
+    <div class="right">
+      <main class="pane" id="pane"></main>
+      <div class="problem" id="problem" hidden></div>
+    </div>
   </div>
   <footer class="footer">
     <span class="footer-msg" id="footerMsg"></span>
@@ -313,6 +316,8 @@ function renderPane(): void {
   if (!jsonMode && i.kind === 'fastapi') requestDetection(i);
   if (!jsonMode && i.kind === 'npm') requestScripts(i);
   updateButtons();
+  showProblem();
+  requestValidation();
 }
 
 /** Re-renders the form and puts the focus back where it was (a radio button, a select…). */
@@ -640,6 +645,43 @@ function markDirty(): void {
     row.classList.toggle('dirty', dirty(i));
     row.querySelector('.name')!.textContent = String(i.config.name || 'Unnamed');
   }
+  updateButtons();
+  requestValidation();
+}
+
+// ---- what is wrong with the selected configuration, at the bottom of the form, as in JetBrains
+
+/** By item: an error keeps it from running, a warning doesn't. */
+const problems = new Map<string, { error?: string; warning?: string }>();
+let validateTimer: number | undefined;
+
+function requestValidation(): void {
+  clearTimeout(validateTimer);
+  validateTimer = window.setTimeout(() => {
+    const i = selected();
+    if (!i || paneMode !== 'form') return;
+    if (i.kind === 'compound') {
+      // Members the folder doesn't have (the extension doesn't know the unsaved ones).
+      const names = new Set(live().filter((o) => o.section === 'configurations' && o.folderPath === i.folderPath).map((o) => String(o.config.name)));
+      const members = (Array.isArray(i.config.configurations) ? i.config.configurations : [])
+        .map((m) => (typeof m === 'string' ? m : (m as { name?: string })?.name)).filter((n): n is string => !!n);
+      const missing = members.find((m) => !names.has(m));
+      problems.set(i.id, missing ? { error: `No configuration named '${missing}'` } : members.length ? {} : { warning: 'Check the configurations to run together' });
+      showProblem();
+      return;
+    }
+    post({ type: 'validate', id: i.id, folderPath: i.folderPath, kind: i.kind, config: i.config });
+  }, 250);
+}
+
+function showProblem(): void {
+  const i = paneMode === 'form' ? selected() : undefined;
+  const p = i ? problems.get(i.id) : undefined;
+  const el = $('problem');
+  const text = p?.error ? `Error: ${p.error}` : p?.warning ? `Warning: ${p.warning}` : '';
+  el.hidden = !text;
+  el.className = `problem ${p?.error ? 'error' : 'warning'}`;
+  el.innerHTML = text ? `${icon(p?.error ? 'error' : 'warning')}<span>${esc(text)}</span>` : '';
   updateButtons();
 }
 
@@ -1229,7 +1271,8 @@ function updateButtons(): void {
   ($('applyBtn') as HTMLButtonElement).disabled = !any;
   // The found list on the right: nothing selected to run, copy or remove.
   const i = paneMode === 'detect' ? undefined : selected();
-  const runnable = !!i && (i.kind === 'compound' || !!debuggerOf(i.config.type));
+  // An error in it (a missing file…) keeps it from running; it can still be saved, as in JetBrains.
+  const runnable = !!i && (i.kind === 'compound' || !!debuggerOf(i.config.type)) && !problems.get(i.id)?.error;
   // Attach configurations are debugged only, as in JetBrains.
   ($('runBtn') as HTMLButtonElement).disabled = !runnable || !canRun(i!.config, i!.section);
   ($('debugBtn') as HTMLButtonElement).disabled = !runnable;
@@ -1364,6 +1407,10 @@ window.addEventListener('message', (e: MessageEvent<ToDialog>) => {
     case 'detected':
       detectResult = m.folders;
       if (paneMode === 'detect') renderPane();
+      break;
+    case 'validated':
+      problems.set(m.id, { error: m.error, warning: m.warning });
+      if (m.id === selected()?.id) showProblem();
       break;
     case 'error':
       setMessage(m.message, true);

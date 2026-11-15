@@ -1,10 +1,15 @@
 // Starting, stopping and rerunning configurations, and knowing which of them are running.
 import * as vscode from 'vscode';
 import type { Consoles } from './consoles';
+import { disk } from './files';
 import { canRun } from './shared/types';
+import { validateConfiguration } from './shared/validate';
 import { type ConfigStore, configKey, type RunConfig } from './store';
 
 export type Mode = 'run' | 'debug';
+
+/** What to start: a launch.json configuration by name, a temporary one (⌃⇧R) by itself. */
+const target = (c: RunConfig): string | vscode.DebugConfiguration => (c.temporary ? (c.config as vscode.DebugConfiguration) : c.name);
 
 interface Tracked {
   session: vscode.DebugSession;
@@ -21,6 +26,8 @@ export class Runner implements vscode.Disposable {
   private readonly pendingCompound = new Map<string, { key: string; until: number }>();
   /** The Run and Debug windows, told about each start (set by extension.ts). */
   consoles?: Consoles;
+  /** Opens the configuration in the dialog (Edit Configuration of an error; set by extension.ts). */
+  edit?: (c: RunConfig) => Promise<void>;
 
   constructor(private readonly store: ConfigStore) {
     this.disposables.push(
@@ -50,6 +57,15 @@ export class Runner implements vscode.Disposable {
   async start(c: RunConfig, mode: Mode, tab?: string): Promise<boolean> {
     // Attaching to a process means debugging it: Run does the same as Debug there.
     if (!canRun(c.config, c.section)) mode = 'debug';
+    // A file that isn't there: say so, as JetBrains does, instead of a debugger failing to start.
+    if (c.section === 'configurations') {
+      const { error } = validateConfiguration(c.kind, c.config, c.folderPath, disk);
+      if (error) {
+        const edit = c.temporary || !this.edit ? [] : ['Edit Configuration'];
+        if ((await vscode.window.showErrorMessage(`Can't run '${c.name}': ${error}`, ...edit)) === 'Edit Configuration') await this.edit?.(c);
+        return false;
+      }
+    }
     if (this.isRunning(c) && !this.store.allowMultiple(c.key)) {
       const choice = await vscode.window.showWarningMessage(
         `'${c.name}' is already running`,
@@ -67,7 +83,7 @@ export class Runner implements vscode.Disposable {
       }
     }
     this.consoles?.expect(c, mode, tab);
-    const ok = await vscode.debug.startDebugging(c.folder, c.name, { noDebug: mode === 'run' });
+    const ok = await vscode.debug.startDebugging(c.folder, target(c), { noDebug: mode === 'run' });
     if (!ok) {
       this.consoles?.forget(c);
       void vscode.window.showErrorMessage(`Could not start '${c.name}'. See the Debug Console or Output for details.`);
@@ -92,7 +108,7 @@ export class Runner implements vscode.Disposable {
     const mode = this.modeOf(c) ?? 'run';
     await this.stop(c);
     this.consoles?.expect(c, mode);
-    if (!(await vscode.debug.startDebugging(c.folder, c.name, { noDebug: mode === 'run' }))) this.consoles?.forget(c);
+    if (!(await vscode.debug.startDebugging(c.folder, target(c), { noDebug: mode === 'run' }))) this.consoles?.forget(c);
   }
 
   private keyOf(s: vscode.DebugSession): string | undefined {

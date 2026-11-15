@@ -1,8 +1,8 @@
 // All launch configurations of the workspace: .vscode/launch.json of every folder (editable) and the
 // "launch" section of a .code-workspace file (read only). Keeps the selected one.
 import * as vscode from 'vscode';
-import { applyChanges, type Change, EMPTY_LAUNCH, minimalEdit, readLaunch } from './launchFile';
-import type { LaunchConfig } from './shared/forms';
+import { applyChanges, type Change, deepEqual, EMPTY_LAUNCH, minimalEdit, readLaunch } from './launchFile';
+import { type LaunchConfig, uniqueName } from './shared/forms';
 import { type Kind, kindOf } from './shared/types';
 import type { Section } from './shared/protocol';
 
@@ -17,7 +17,12 @@ export interface RunConfig {
   kind: Kind;
   config: LaunchConfig;
   readOnly: boolean;
+  /** Made by ⌃⇧R for the file at hand, as JetBrains does: not in launch.json, gone when the window closes. */
+  temporary?: boolean;
 }
+
+/** Temporary configurations kept, as JetBrains' default limit. */
+const TEMPORARY_LIMIT = 5;
 
 const SELECTED = 'jbRunWidget.selected';
 const MULTIPLE = 'jbRunWidget.allowMultiple';
@@ -28,6 +33,7 @@ export function configKey(folderPath: string, section: Section, name: string): s
 
 export class ConfigStore implements vscode.Disposable {
   private list: RunConfig[] = [];
+  private temporary: RunConfig[] = [];
   private broken: string[] = [];
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChange = this.emitter.event;
@@ -51,8 +57,42 @@ export class ConfigStore implements vscode.Disposable {
     this.watch();
   }
 
+  /** The configurations of launch.json, then the temporary ones. */
   get configs(): readonly RunConfig[] {
-    return this.list;
+    return [...this.list, ...this.temporary];
+  }
+
+  /**
+   * A temporary configuration for ⌃⇧R: the same one again if it is there (it becomes the latest),
+   * else a new one; the oldest goes beyond the limit.
+   */
+  addTemporary(folder: vscode.WorkspaceFolder | undefined, config: LaunchConfig, kind: Kind): RunConfig {
+    const folderPath = folder?.uri.fsPath ?? '';
+    const bare = (c: LaunchConfig) => ({ ...c, name: undefined });
+    const same = this.temporary.find((t) => t.folderPath === folderPath && deepEqual(bare(t.config), bare(config)));
+    if (same) {
+      this.temporary = [...this.temporary.filter((t) => t !== same), same];
+      this.emitter.fire();
+      return same;
+    }
+    const name = uniqueName(String(config.name || 'Unnamed'), this.configs.filter((c) => c.folderPath === folderPath).map((c) => c.name));
+    const c: RunConfig = {
+      key: configKey(folderPath, 'configurations', name), folder, folderPath, section: 'configurations', index: -1,
+      name, kind, config: { ...config, name }, readOnly: false, temporary: true,
+    };
+    this.temporary.push(c);
+    if (this.temporary.length > TEMPORARY_LIMIT) this.temporary.shift();
+    this.emitter.fire();
+    return c;
+  }
+
+  /** Puts a temporary configuration into launch.json of its folder (the first folder's for a file outside them). */
+  async saveTemporary(c: RunConfig): Promise<RunConfig | undefined> {
+    const folder = c.folder ?? vscode.workspace.workspaceFolders?.[0];
+    if (!c.temporary || !folder) return undefined;
+    this.temporary = this.temporary.filter((t) => t !== c);
+    await this.save(new Map([[folder.uri.fsPath, [{ section: 'configurations', config: c.config }]]]));
+    return this.find(configKey(folder.uri.fsPath, 'configurations', c.name));
   }
 
   /** Folders whose launch.json has syntax errors. */
@@ -62,7 +102,7 @@ export class ConfigStore implements vscode.Disposable {
 
   get selected(): RunConfig | undefined {
     const key = this.state.get<string>(SELECTED);
-    return this.list.find((c) => c.key === key) ?? this.list.find((c) => !hidden(c)) ?? this.list[0];
+    return this.configs.find((c) => c.key === key) ?? this.list.find((c) => !hidden(c)) ?? this.list[0];
   }
 
   async select(c: RunConfig | string): Promise<void> {
@@ -84,7 +124,7 @@ export class ConfigStore implements vscode.Disposable {
   }
 
   find(key: string): RunConfig | undefined {
-    return this.list.find((c) => c.key === key);
+    return this.configs.find((c) => c.key === key);
   }
 
   private watch(): void {

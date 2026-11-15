@@ -8,8 +8,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { Change } from './launchFile';
-import { signature } from './shared/detect';
-import { argList, type LaunchConfig, norm } from './shared/forms';
+import { sameRun } from './shared/detect';
+import { norm } from './shared/forms';
 import { convertJb, jbConfigurations, type JbContext, jbKey } from './shared/jetbrains';
 import { type ConfigStore, launchUri } from './store';
 
@@ -80,17 +80,15 @@ export class JetBrainsImport implements vscode.Disposable {
         pathSep: process.platform === 'win32' ? ';' : ':',
       };
       const imported = new Set(done[fsPath] ?? []);
-      const existing = this.store.configs.filter((c) => c.folderPath === fsPath && !c.readOnly);
+      const existing = this.store.configs.filter((c) => c.folderPath === fsPath && !c.readOnly && !c.temporary);
       /** JetBrains configuration → the name of the launch.json entry that stands for it (for compounds). */
       const names = new Map<string, string>();
       const changes: Change[] = [];
       const converted = found.map((c) => ({ key: jbKey(c), imp: convertJb(c, ctx) })).filter((x) => x.imp);
       for (const { key, imp } of converted.filter((x) => x.imp!.section === 'configurations')) {
-        const signed = signature(imp!.kind, imp!.config, root);
         // Already here: the same name, or the same thing run the same way (written by hand, or imported
         // before and renamed). The same app on another port is another configuration.
-        const same = existing.find((e) => e.section === 'configurations' && (e.name === imp!.name
-          || (signed && e.kind === imp!.kind && signature(e.kind, e.config, root) === signed && argsOf(e.config) === argsOf(imp!.config))));
+        const same = existing.find((e) => e.section === 'configurations' && (e.name === imp!.name || sameRun(e.kind, e.config, imp!.kind, imp!.config, root)));
         if (same) {
           names.set(key, same.name);
           imported.add(key);
@@ -124,12 +122,6 @@ export class JetBrainsImport implements vscode.Disposable {
     if (this.timer) clearTimeout(this.timer);
     for (const d of [...this.watchers, ...this.disposables]) d.dispose();
   }
-}
-
-/** How a configuration is started: its arguments, runtime arguments and Cargo command. */
-function argsOf(c: LaunchConfig): string {
-  const cargo = Array.isArray(c.cargo) ? c.cargo : (c.cargo as { args?: unknown } | undefined)?.args;
-  return JSON.stringify([argList(c.args), argList(c.runtimeArgs), argList(cargo)]);
 }
 
 /** The files JetBrains IDEs keep run configurations in: the workspace's, then the shared ones. */

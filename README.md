@@ -24,9 +24,24 @@ What the widget starts shows up in the **Run** and **Debug** windows of the pane
 - a tab per configuration, with the icon of its type and a green dot while it runs. Running it again uses its tab; another instance of it gets a tab of its own, "Run (1)". The middle button or × closes a tab;
 - **Rerun** and **Stop** above the output; in the Debug window also Resume, Pause, Step Over, Step Into and Step Out. Threads, variables and the call stack are in VS Code's Run and Debug view;
 - the output: errors (stderr) in red, the program's colors, and links. A file with a line number (a Python traceback, `src/main.rs:10:5`) opens in the editor, a URL in the browser. When the program ends, the tab says "Process finished with exit code 0";
-- on the left: the previous and next file of a traceback, soft wrap, scroll to the end and Clear All.
+- on the left: the previous and next file of a traceback, soft wrap, scroll to the end and Clear All;
+- ⌘F (Ctrl+F) finds in the output: Enter and ⇧Enter go through the matches, Aa matches case, .* takes a regular expression.
 
 The output comes from the debugger, so for these starts the debugger's own console is used whatever launch.json says; launch.json doesn't change, and F5 in VS Code works as before. The windows have no keyboard input: for a program that reads it (`input()`, prompts), turn off `jbRunWidget.outputWindows` and it runs where its configuration says, a terminal for example.
+
+## Run what is at hand
+
+⌃⇧R runs what the caret is on and ⌃⇧D debugs it, as in JetBrains IDEs (Ctrl+Shift+F10 and Ctrl+Shift+F9 on Windows and Linux; Run and Debug in the context menu of the editor too):
+
+- a Python script, from its folder with the project on PYTHONPATH, as PyCharm does;
+- the pytest test under the caret, its class, or the whole test file;
+- a JavaScript or TypeScript file;
+- a Go main package, or the Go test under the caret;
+- a Rust binary (`cargo run`), or the test under the caret.
+
+When launch.json has a configuration that runs the same, that one runs. Otherwise a temporary configuration is made, as JetBrains does: the list of the widget shows it under Temporary, with a button that saves it into launch.json. The five latest are kept while the window is open.
+
+Above Python's `if __name__ == "__main__":` and Go's `func main()` there are "▷ Run | Debug" links; the `jbRunWidget.codeLens` setting turns them off.
 
 ## Run/Debug Configurations
 
@@ -56,6 +71,8 @@ The forms follow the JetBrains IDEs:
 | Application | a Java main class, with VM options and program arguments | Debugger for Java |
 | Remote JVM Debug | a JVM started with the JDWP agent. The form shows the arguments to start it with | Debugger for Java |
 | Compound | several configurations at once | — |
+
+Under the form, what is wrong with the configuration, as JetBrains IDEs show it: a file that isn't there, an interpreter that is gone, a script that package.json doesn't have. With an error Run and Debug are off (the configuration can still be saved), and ⌃R on it says what is wrong instead of starting.
 
 The Python types have an **Environment** section as in PyCharm: environment variables, env file, Python interpreter, interpreter options, working directory, Add content roots to PYTHONPATH, and the console to run in. The interpreter list has the virtual environments of the project and of its folders (`backend/.venv`…) and the interpreters on PATH; the folder button next to it picks any interpreter or virtual environment folder.
 
@@ -91,9 +108,11 @@ Each configuration comes over once. Remove it here and it stays removed. Configu
 | Debug | ⌃D | Shift+F9 |
 | Pick a configuration and run it | ⌃⌥R | Alt+Shift+F10 |
 | Pick a configuration and debug it | ⌃⌥D | Alt+Shift+F9 |
+| Run what the caret is on | ⌃⇧R | Ctrl+Shift+F10 |
+| Debug what the caret is on | ⌃⇧D | Ctrl+Shift+F9 |
 | Stop | ⌘F2 | Ctrl+F2 |
 
-Run, Debug and the picking keys are left to the terminal while it has focus. On macOS, ⌃R and ⌃D take the place of VS Code's Open Recent and Delete, and ⌘F2 is Stop only while something runs.
+Run, Debug and the picking keys are left to the terminal while it has focus; ⌃⇧R and ⌃⇧D work in the editor. On macOS, ⌃R and ⌃D take the place of VS Code's Open Recent and Delete, ⌃⇧R that of Refactor…, and ⌘F2 is Stop only while something runs.
 
 To start a particular configuration with a key of your own, pass its name:
 

@@ -2,7 +2,7 @@
 // binaries and Go main packages. The extension collects the facts (src/detect.ts); this turns them into
 // launch.json entries. Pure code (no `vscode`, no DOM): used by the extension, the dialog and the tests.
 import {
-  baseName, detectFastApiApp, dirOf, expandPath, type LaunchConfig, norm, relative, storePath, WORKSPACE,
+  argList, baseName, detectFastApiApp, dirOf, expandPath, type LaunchConfig, norm, relative, storePath, WORKSPACE,
 } from './forms';
 import { type Kind, typeDef } from './types';
 
@@ -49,8 +49,24 @@ export function signature(kind: Kind, c: LaunchConfig, folder: string): string |
       return `cargo|${s('command').split(' ')[0]}|${bin}`;
     }
     case 'gobuild': return `go|${s(s('runKind') === 'file' ? 'file' : 'dir')}`;
+    case 'gotest': return `gotest|${s('dir')}|${s('pattern')}`;
+    case 'python': return `python|${s('target') === 'module' ? s('module') : s('script')}`;
+    case 'node': return `node|${s('program')}`;
     default: return undefined;
   }
+}
+
+/** How a configuration is started: its arguments, runtime arguments and Cargo command. */
+export function argsOf(c: LaunchConfig): string {
+  const cargo = Array.isArray(c.cargo) ? c.cargo : (c.cargo as { args?: unknown } | undefined)?.args;
+  return JSON.stringify([argList(c.args), argList(c.runtimeArgs), argList(cargo)]);
+}
+
+/** The same thing run the same way: the same app, script or binary, with the same arguments. */
+export function sameRun(kind: Kind, a: LaunchConfig, otherKind: Kind, b: LaunchConfig, folder: string): boolean {
+  if (kind !== otherKind) return false;
+  const signed = signature(kind, a, folder);
+  return !!signed && signed === signature(otherKind, b, folder) && argsOf(a) === argsOf(b);
 }
 
 const SKIP_DIR = /(^|\/)(node_modules|\.git|\.venv|venv|env|site-packages|__pycache__|dist|build|out|target|vendor|testdata)(\/|$)/;
@@ -217,7 +233,7 @@ export function detectConfigurations(facts: ProjectFacts): Candidate[] {
 }
 
 /** The sections of a TOML file: "[package]", "[[bin]]"… with their lines. Enough to read Cargo.toml. */
-function tomlSections(toml: string): { header: string; body: string }[] {
+export function tomlSections(toml: string): { header: string; body: string }[] {
   const out = [{ header: '', body: '' }];
   for (const line of toml.split(/\r?\n/)) {
     const m = /^\s*(\[\[?[^\]]+\]\]?)\s*(#.*)?$/.exec(line);
@@ -227,7 +243,7 @@ function tomlSections(toml: string): { header: string; body: string }[] {
   return out;
 }
 
-function tomlString(body: string | undefined, key: string): string | undefined {
+export function tomlString(body: string | undefined, key: string): string | undefined {
   return body === undefined ? undefined : new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`, 'm').exec(body)?.[1];
 }
 

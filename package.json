@@ -2,7 +2,7 @@
   "name": "jb-run-widget",
   "displayName": "JB Run Widget",
   "description": "JetBrains-style Run widget (configuration, Run, Debug, Stop) and Run/Debug Configurations dialog with forms for Python, FastAPI, Django, Flask, pytest, Node.js, npm, Cargo, Go and Java, on top of launch.json.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "DrFormat",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -48,7 +48,10 @@
       { "command": "jbRunWidget.runChoose", "title": "Run…", "category": "Run Widget" },
       { "command": "jbRunWidget.debugChoose", "title": "Debug…", "category": "Run Widget" },
       { "command": "jbRunWidget.editConfigurations", "title": "Edit Configurations…", "category": "Run Widget", "icon": "$(gear)" },
-      { "command": "jbRunWidget.findConfigurations", "title": "Find Configurations in Project…", "category": "Run Widget" }
+      { "command": "jbRunWidget.findConfigurations", "title": "Find Configurations in Project…", "category": "Run Widget" },
+      { "command": "jbRunWidget.runContext", "title": "Run Context Configuration", "category": "Run Widget", "icon": "$(play)" },
+      { "command": "jbRunWidget.debugContext", "title": "Debug Context Configuration", "category": "Run Widget", "icon": "$(debug-alt)" },
+      { "command": "jbRunWidget.saveTemporary", "title": "Save Temporary Configuration", "category": "Run Widget" }
     ],
     "menus": {
       "editor/title": [
@@ -58,7 +61,12 @@
       ],
       "commandPalette": [
         { "command": "jbRunWidget.rerun", "when": "jbRunWidget.running" },
-        { "command": "jbRunWidget.stop", "when": "jbRunWidget.anyRunning" }
+        { "command": "jbRunWidget.stop", "when": "jbRunWidget.anyRunning" },
+        { "command": "jbRunWidget.saveTemporary", "when": "jbRunWidget.selectedTemporary" }
+      ],
+      "editor/context": [
+        { "command": "jbRunWidget.runContext", "when": "resourceScheme == file && editorLangId =~ /^(python|go|rust|javascript|typescript)$/", "group": "1_jbRunWidget@1" },
+        { "command": "jbRunWidget.debugContext", "when": "resourceScheme == file && editorLangId =~ /^(python|go|rust|javascript|typescript)$/", "group": "1_jbRunWidget@2" }
       ]
     },
     "keybindings": [
@@ -66,7 +74,9 @@
       { "command": "jbRunWidget.debug", "mac": "ctrl+d", "key": "shift+f9", "when": "!terminalFocus" },
       { "command": "jbRunWidget.runChoose", "mac": "ctrl+alt+r", "key": "alt+shift+f10", "when": "!terminalFocus" },
       { "command": "jbRunWidget.debugChoose", "mac": "ctrl+alt+d", "key": "alt+shift+f9", "when": "!terminalFocus" },
-      { "command": "jbRunWidget.stop", "mac": "cmd+f2", "key": "ctrl+f2", "when": "jbRunWidget.anyRunning" }
+      { "command": "jbRunWidget.stop", "mac": "cmd+f2", "key": "ctrl+f2", "when": "jbRunWidget.anyRunning" },
+      { "command": "jbRunWidget.runContext", "mac": "ctrl+shift+r", "key": "ctrl+shift+f10", "when": "editorTextFocus" },
+      { "command": "jbRunWidget.debugContext", "mac": "ctrl+shift+d", "key": "ctrl+shift+f9", "when": "editorTextFocus" }
     ],
     "configuration": {
       "title": "JB Run Widget",
@@ -85,6 +95,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show the output of configurations started from the Run widget in the Run and Debug windows, as JetBrains IDEs do. Off: where the configuration says (a terminal or the Debug Console), for programs that read keyboard input."
+        },
+        "jbRunWidget.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Run and Debug above `if __name__ == \"__main__\":` in Python and `func main()` in Go."
         }
       }
     },

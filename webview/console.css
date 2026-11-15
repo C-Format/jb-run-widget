@@ -187,3 +187,35 @@ button { font: inherit; color: inherit; }
 }
 .out .link:hover { background: none; color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground)); }
 .out .link.current { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+
+/* ------------------------------------------------------------ ⌘F */
+
+.find {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--border);
+}
+.find[hidden] { display: none; }
+.find-icon { color: var(--muted); margin-right: 4px; }
+.find-input {
+  width: 260px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-input-border, var(--border));
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font-family: inherit;
+  font-size: inherit;
+  outline: none;
+}
+.find-input:focus { border-color: var(--vscode-focusBorder); }
+.find-input.invalid { border-color: var(--vscode-inputValidation-errorBorder, #be1100); }
+.find-count { min-width: 74px; padding: 0 8px; color: var(--muted); font-size: 0.92em; white-space: nowrap; }
+.find-count.none { color: var(--vscode-errorForeground, #f14c4c); }
+::highlight(find) { background-color: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33)); }
+::highlight(find-current) { background-color: var(--vscode-editor-findMatchBackground, #515c6a); color: var(--console-fg); }
