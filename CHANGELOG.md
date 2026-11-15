@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+- **Compounds in turn**: the configurations of a compound can start one after another, each when the ones above it are ready: when a port is open, when the output has a text, or when it has finished. The status bar says what they wait for; if that configuration stops first, the rest isn't started and a message says why. Kept in the compound in launch.json (`waitFor`).
+- The form of a compound lists its configurations in the order they start: + adds one (from another folder of the workspace too), − removes it, ↑ ↓ move it.
+- Renaming a configuration in the dialog renames it in the compounds that run it.
+- A compound with a configuration that can't run (a file that isn't there…) says so instead of starting.
+- After Rerun, a compound shows as running again.
+
 ## 0.6.0
 
 - **⌃⇧R / ⌃⇧D** (Ctrl+Shift+F10 / F9) run or debug what the caret is on, as in JetBrains IDEs: a Python script, the pytest test under the caret, a JavaScript or TypeScript file, a Go main package or test, a Rust binary or test. A configuration of launch.json that runs the same is used; otherwise a **temporary configuration** is made, listed under Temporary in the widget with a Save button. Also in the editor's context menu, and as "▷ Run | Debug" above Python's `if __name__ == "__main__":` and Go's `func main()`.

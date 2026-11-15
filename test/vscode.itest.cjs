@@ -7,9 +7,11 @@ const path = require('node:path');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Top-level debug sessions as they start and end (child sessions belong to their parent). */
+/** Top-level debug sessions as they start and end (child sessions belong to their parent), with the times. */
 const started = [];
 const ended = new Set();
+const startedAt = new Map();
+const endedAt = new Map();
 
 /** Waits until `test()` holds, polling; returns its last value. */
 async function until(test, ms = 20000) {
@@ -29,8 +31,15 @@ exports.run = async () => {
   const ws = vscode.workspace.workspaceFolders[0].uri.fsPath;
   const checks = [];
   const check = (label, ok, detail) => checks.push({ label, ok: !!ok, detail });
-  vscode.debug.onDidStartDebugSession((s) => { if (!s.parentSession) started.push(s); });
-  vscode.debug.onDidTerminateDebugSession((s) => ended.add(s.id));
+  vscode.debug.onDidStartDebugSession((s) => {
+    if (s.parentSession) return;
+    started.push(s);
+    startedAt.set(s.id, Date.now());
+  });
+  vscode.debug.onDidTerminateDebugSession((s) => {
+    ended.add(s.id);
+    endedAt.set(s.id, Date.now());
+  });
 
   let inspected;
   try {
@@ -181,6 +190,73 @@ exports.run = async () => {
     void vscode.commands.executeCommand('jbRunWidget.run', 'Broken');
     await sleep(2000);
     check('a configuration with a missing file doesn\'t start the debugger', started.length === n, started.slice(n).map((x) => x.configuration.name));
+    await vscode.commands.executeCommand('notifications.clearAll');
+
+    // Compounds whose configurations wait for each other (see vscode.run.mjs): the server opens port 9471
+    // and prints "server ready" 1.5 s after it starts; the client starts after it.
+    const namesAfter = (after) => started.slice(after).map((x) => x.configuration.name);
+    const gap = (a, b) => (a && b ? startedAt.get(b.id) - startedAt.get(a.id) : undefined);
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run', 'By port');
+    let server = await until(() => sessionOf('Order: server', n));
+    let client = await until(() => sessionOf('Order: client', n), 20000);
+    check('Compound in turn: the next one starts when the port of the one before is open', gap(server, client) >= 1200, [gap(server, client), namesAfter(n)]);
+    const clientTab = await until(async () => {
+      const t = await tabNamed('Order: client', 'run');
+      return t?.text.includes('client started') ? t : undefined;
+    }, 10000);
+    check('…its output in the Run window', !!(await clientTab), await windows());
+    await vscode.commands.executeCommand('jbRunWidget.stop');
+    check('…Stop on the compound stops them', await until(() => server && ended.has(server.id), 10000));
+
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run', 'By output');
+    server = await until(() => sessionOf('Order: server', n));
+    client = await until(() => sessionOf('Order: client', n), 20000);
+    check('…when the output of the one before has the text', gap(server, client) >= 1200, [gap(server, client), namesAfter(n)]);
+    await vscode.commands.executeCommand('jbRunWidget.stop');
+    await until(() => server && ended.has(server.id), 10000);
+
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run', 'After exit');
+    const first = await until(() => sessionOf('Node: quick', n));
+    client = await until(() => sessionOf('Order: client', n), 20000);
+    check('…when the one before has finished', first && client && endedAt.get(first.id) <= startedAt.get(client.id), [first && endedAt.get(first.id), client && startedAt.get(client.id)]);
+    await until(() => client && ended.has(client.id));
+
+    // The one before ended without opening its port: the rest isn't started.
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run', 'Never ready');
+    const quitter = await until(() => sessionOf('Node: quick', n));
+    await until(() => quitter && ended.has(quitter.id));
+    await sleep(2500);
+    check('…and not when the one before ended without being ready', quitter && !sessionOf('Order: client', n), namesAfter(n));
+    await vscode.commands.executeCommand('notifications.clearAll');
+
+    // Stop while it waits: what started stops, the rest never starts.
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run', 'Waiting');
+    const waiting = await until(() => sessionOf('Node: long', n));
+    await sleep(1500);
+    await vscode.commands.executeCommand('jbRunWidget.stop');
+    await until(() => waiting && ended.has(waiting.id), 10000);
+    await sleep(1500);
+    check('Stop while a compound waits: it stops, the rest never starts', waiting && ended.has(waiting.id) && !sessionOf('Order: client', n), namesAfter(n));
+
+    // "Stop all of them when one is stopped", as VS Code does for the compounds it starts itself.
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run', 'Stop all');
+    server = await until(() => sessionOf('Order: server', n));
+    const second = await until(() => sessionOf('Node: long', n), 20000);
+    await sleep(1000);
+    if (server && second) await vscode.debug.stopDebugging(server);
+    check('…stopping one of them stops the others (stopAll)', second && (await until(() => ended.has(second.id), 10000)), namesAfter(n));
+
+    // A compound with a configuration that can't run doesn't start (it says why).
+    n = started.length;
+    void vscode.commands.executeCommand('jbRunWidget.run', 'With broken');
+    await sleep(2000);
+    check('a compound with a configuration that can\'t run doesn\'t start', started.length === n, namesAfter(n));
     await vscode.commands.executeCommand('notifications.clearAll');
 
     // A name that isn't there starts nothing.

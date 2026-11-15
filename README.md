@@ -70,9 +70,9 @@ The forms follow the JetBrains IDEs:
 | Go Test | the tests of a package, with a pattern | Go |
 | Application | a Java main class, with VM options and program arguments | Debugger for Java |
 | Remote JVM Debug | a JVM started with the JDWP agent. The form shows the arguments to start it with | Debugger for Java |
-| Compound | several configurations at once | — |
+| Compound | several configurations, all at once or in turn | — |
 
-Under the form, what is wrong with the configuration, as JetBrains IDEs show it: a file that isn't there, an interpreter that is gone, a script that package.json doesn't have. With an error Run and Debug are off (the configuration can still be saved), and ⌃R on it says what is wrong instead of starting.
+Under the form, what is wrong with the configuration, as JetBrains IDEs show it: a file that isn't there, an interpreter that is gone, a script that package.json doesn't have. With an error Run and Debug are off (the configuration can still be saved), and ⌃R on it says what is wrong instead of starting. A compound doesn't start either while one of its configurations has an error.
 
 The Python types have an **Environment** section as in PyCharm: environment variables, env file, Python interpreter, interpreter options, working directory, Add content roots to PYTHONPATH, and the console to run in. The interpreter list has the virtual environments of the project and of its folders (`backend/.venv`…) and the interpreters on PATH; the folder button next to it picks any interpreter or virtual environment folder.
 
@@ -80,7 +80,31 @@ Configurations of any other debugger (C/C++, PlatformIO, containers and so on) g
 
 When the debugger of a type isn't installed, its form says which extension it needs and has an **Install** button. The form works as soon as the extension is installed.
 
-Paths are shown in full, as in JetBrains IDEs, and saved relative to `${workspaceFolder}`. Saving changes only what you edited: the comments and formatting of launch.json stay, and Undo in the launch.json editor takes the change back. Allow multiple instances is kept by the extension for the workspace, because launch.json has no such setting.
+Paths are shown in full, as in JetBrains IDEs, and saved relative to `${workspaceFolder}`. Saving changes only what you edited: the comments and formatting of launch.json stay, and Undo in the launch.json editor takes the change back. Allow multiple instances is kept by the extension for the workspace, because launch.json has no such setting. Renaming a configuration renames it in the compounds that run it too.
+
+## Compounds in turn
+
+A **Compound** runs several configurations with one click. VS Code starts them all at once; the widget can start them in turn, for a product whose core has to be up before its backends, and the backends before the frontends:
+
+- the form of a compound lists its configurations in the order they start: **+** adds one (from another folder of the workspace too), **−** removes it, ↑ and ↓ move it;
+- **Ready when** says when the configurations below one may start: when it has **started** (right away, as before), when its **port is open** (something on this machine accepts connections on it), when its **output has** a text (`Application startup complete`), or when it has **finished** with exit code 0 (a migration, a build);
+- while they wait, the status bar says what for. If the configuration they wait for stops first, they aren't started, and a message says why. Stop stops the waiting too.
+
+The order is that of the compound in launch.json, and what each configuration waits for is kept in it too:
+
+```json
+{
+  "name": "Platform",
+  "configurations": ["Core", "Migrate", "Backend", "Web"],
+  "waitFor": {
+    "Core": { "port": 7000 },
+    "Migrate": { "exit": true },
+    "Backend": { "output": "Application startup complete" }
+  }
+}
+```
+
+VS Code's own Run and Debug view still starts such a compound all at once.
 
 ## Find configurations in the project
 

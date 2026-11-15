@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { applyChanges, minimalEdit, readLaunch } from '../src/launchFile';
 import { AnsiParser, findLinks } from '../src/shared/ansi';
+import { compoundMembers, endedBeforeReady, inTurn, outputHas, portNumber, waitingFor, waves, writeCompound } from '../src/shared/compound';
 import { contextConfiguration, entryPoints } from '../src/shared/context';
 import { type FileSystem, validateConfiguration } from '../src/shared/validate';
 import { describeInterpreter, findInterpreters, resolveInterpreter } from '../src/python';
@@ -683,6 +684,52 @@ assert.equal(edit('jvmremote', jr, { port: '' }).port, 5005);
   assert.deepEqual(check('gotest', { type: 'go', request: 'launch', mode: 'test', program: '${workspaceFolder}/pkg' }), { error: `Directory not found: ${P}/pkg` });
   assert.deepEqual(check('java', { type: 'java', request: 'launch' }), { error: 'Specify the main class' });
   assert.deepEqual(check('other', { type: 'cppdbg', request: 'launch', cwd: '${workspaceFolder}' }), {});
+}
+
+// ---------------------------------------------------------------- the start order of a compound (src/shared/compound.ts)
+{
+  const platform = {
+    name: 'Platform', stopAll: true,
+    configurations: ['Core', { name: 'Migrate', folder: 'db' }, 'Backend', 'Web'],
+    waitFor: { Core: { port: 7000 }, Migrate: { exit: true }, Backend: { output: 'Application startup complete' }, Web: { port: '5173' }, Gone: { port: 1 } },
+  };
+  const members = compoundMembers(platform);
+  assert.deepEqual(members, [
+    { name: 'Core', wait: { port: 7000 } },
+    { name: 'Migrate', folder: 'db', wait: { exit: true } },
+    { name: 'Backend', wait: { output: 'Application startup complete' } },
+    { name: 'Web', wait: { port: 5173 } },
+  ], 'members in order, with their folder and what they are waited for; a wait for a name not in the list is dropped');
+  // What isn't a wait is nothing to wait for.
+  assert.deepEqual(compoundMembers({ configurations: ['A', 'B', '', 7], waitFor: { A: { port: 'x' }, B: 'port 1' } }), [{ name: 'A' }, { name: 'B' }]);
+  assert.deepEqual(compoundMembers({ configurations: ['toString'], waitFor: {} }), [{ name: 'toString' }], 'names that are Object properties');
+  assert.deepEqual([portNumber(7000), portNumber(' 8000 '), portNumber(':80'), portNumber('localhost:5432'), portNumber('0'), portNumber('70000'), portNumber('80a')],
+    [7000, 8000, 80, 5432, undefined, undefined, undefined]);
+  // Written back: the folder's member as an object, the last one's wait left out (nothing starts after it).
+  const written = writeCompound(platform, members);
+  assert.deepEqual(written.configurations, platform.configurations);
+  assert.deepEqual(written.waitFor, { Core: { port: 7000 }, Migrate: { exit: true }, Backend: { output: 'Application startup complete' } });
+  assert.equal(written.stopAll, true, 'the rest of the compound stays');
+  assert.deepEqual(Object.keys(written), ['name', 'stopAll', 'configurations', 'waitFor'], 'in its place');
+  const reordered = writeCompound(platform, [members[2], members[0]]);
+  assert.deepEqual([reordered.configurations, reordered.waitFor], [['Backend', 'Core'], { Backend: { output: 'Application startup complete' } }]);
+  assert.equal('waitFor' in writeCompound(platform, [{ name: 'A' }, { name: 'B', wait: { port: 1 } }]), false, 'no waits, no waitFor');
+  // Started in turn only when someone waits; groups end with the member the next ones wait for.
+  assert.equal(inTurn(members), true);
+  assert.equal(inTurn([{ name: 'A' }, { name: 'B', wait: { port: 1 } }]), false, "the last one's wait changes nothing");
+  assert.deepEqual(waves([{ name: 'A' }, { name: 'B', wait: { port: 1 } }, { name: 'C' }, { name: 'D', wait: { exit: true } }, { name: 'E' }, { name: 'F' }]).map((w) => w.map((m) => m.name)),
+    [['A', 'B'], ['C', 'D'], ['E', 'F']]);
+  assert.deepEqual(waves(members).map((w) => w.map((m) => m.name)), [['Core'], ['Migrate'], ['Backend'], ['Web']]);
+  assert.deepEqual(waves([{ name: 'A' }, { name: 'B' }]).length, 1);
+  assert.equal(waitingFor(members[0]), 'waiting for port 7000 (Core)');
+  assert.equal(waitingFor(members[1]), 'waiting for Migrate to finish');
+  assert.equal(waitingFor(members[2]), 'waiting for “Application startup complete” in Backend');
+  assert.equal(endedBeforeReady(members[0], 1), "'Core' ended with exit code 1 before port 7000 opened");
+  assert.equal(endedBeforeReady(members[1], 2), "'Migrate' finished with exit code 2");
+  assert.equal(endedBeforeReady(members[2]), "'Backend' ended before printing “Application startup complete”");
+  // The text to wait for, the program's colors aside.
+  assert.equal(outputHas('\x1b[32mINFO\x1b[0m:     Application startup \x1b[1mcomplete\x1b[0m.\n', 'INFO:     Application startup complete'), true);
+  assert.equal(outputHas('Application startup', 'Application startup complete'), false);
 }
 
 // ---------------------------------------------------------------- Python interpreters (src/python.ts), with fake ones

@@ -41,7 +41,9 @@ const entries: Entry[] = [
   ['java', { name: 'Billing', type: 'java', request: 'launch', mainClass: 'com.example.billing.Main', projectName: 'billing', vmArgs: '-Xmx512m' }],
   ['jvmremote', { name: 'Billing in Docker', type: 'java', request: 'attach', hostName: 'localhost', port: 5005 }],
   ['other', { name: 'Firmware simulator', type: 'cppdbg', request: 'launch', program: '${workspaceFolder}/build/sim', MIMode: 'lldb', cwd: '${workspaceFolder}' }],
-  ['compound', { name: 'Backend + Frontend', configurations: ['Run', 'Frontend: dev'], stopAll: true }, 'compounds'],
+  // The engine first; the migration when its port is open; the API after the migration; the rest when the API is up.
+  ['compound', { name: 'Platform', configurations: ['Run engine', 'Migrate', 'Run', 'Frontend: dev', 'Webhooks'], stopAll: true,
+    waitFor: { 'Run engine': { port: 7000 }, Migrate: { exit: true }, Run: { output: 'Application startup complete' } } }, 'compounds'],
 ];
 const at = (page: string) => entries.findIndex(([p]) => p === page);
 
@@ -123,6 +125,8 @@ window.__onPost = (m) => { if (m.type === 'save') sent.push(m); };
   click('.env-add');
   type('.env-row:last-of-type .env-k', 'X');
   type('.env-row:last-of-type .env-v', '1');
+  // (Renamed: the compound that runs it follows.)
+  $('#f-name').focus();
   type('#f-name', 'API');
   // "Current File": Module name with nothing typed yet stays Module name; then remove it.
   click('.row.item[data-id="c${at('current')}"]'); await wait(30);
@@ -180,6 +184,25 @@ window.__onPost = (m) => { if (m.type === 'save') sent.push(m); };
   click('#findBtn'); await wait(60);
   checks.foundAgain = rows().filter((r) => r.classList.contains('done')).map((r) => r.querySelector('.name').textContent);
   click('#detectCancel'); await wait(20);
+  // Compound: the renamed FastAPI is in its list; Seed added, moved up above "Frontend: dev", waits for its port; Webhooks removed.
+  click('.row.item[data-id="c${at('compound')}"]'); await wait(30);
+  const memberRows = () => [...document.querySelectorAll('.mrow')].map((r) => [r.querySelector('.name').textContent,
+    ...[...r.querySelectorAll('.mwait select, .mwait input')].map((x) => x.value)].join(' | '));
+  checks.compoundBefore = memberRows();
+  click('#mAdd'); await wait(20);
+  const choices = [...document.querySelectorAll('#memberMenu .menu-item')];
+  checks.memberChoices = choices.map((e) => e.textContent);
+  click('#memberMenu [data-member="' + choices.findIndex((e) => e.textContent === 'Seed') + '"]'); await wait(20);
+  click('#mUp'); await wait(20);
+  click('#mUp'); await wait(20);
+  type('.m-how[data-m="3"]', 'port'); await wait(20);
+  type('.m-port[data-m="3"]', 'abc'); await wait(300);
+  checks.badPort = $('#problem').textContent + ' / Run off: ' + $('#runBtn').disabled;
+  type('.m-port[data-m="3"]', '9000'); await wait(300);
+  checks.goodPort = $('#problem').hidden;
+  click('.mrow[data-m="5"]'); await wait(10);
+  click('#mRemove'); await wait(20);
+  checks.compoundAfter = memberRows();
   click('#okBtn');
   await wait(100);
   document.getElementById('out').textContent = JSON.stringify({ checks, sent }, null, 1);
@@ -223,6 +246,7 @@ page('menu-more', state(at('fastapi')), `${HELPERS}(async () => { await wait(300
 page('menu-filter', state(at('fastapi')), `${HELPERS}(async () => { await wait(300); click('#addBtn'); await wait(30); key('t'); key('e'); key('s'); key('t'); })();`);
 page('npm-combo', state(at('npm')), `${HELPERS}(async () => { await wait(300); click('[data-combo="script"]'); })();`);
 page('detect', state(at('fastapi')), `${HELPERS}(async () => { await wait(300); click('#findBtn'); })();`);
+page('compound-menu', state(at('compound')), `${HELPERS}(async () => { await wait(300); click('#mAdd'); })();`);
 page('fastapi-error', state(at('fastapi')), '', { Run: { error: `Application file not found: ${folder}/app/asgi.py` } });
 // No configurations yet: the dialog looks for them by itself.
 page('empty', state(0, allDebuggers, false));

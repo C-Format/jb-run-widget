@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { compoundMembers } from './shared/compound';
 import type { Chunk, ConsoleMode, FromConsole, StepAction, TabInfo, ToConsole } from './shared/consoleProtocol';
 import { type LaunchConfig, PYTHON_TYPES } from './shared/forms';
 import { type Kind, kindOf } from './shared/types';
@@ -51,6 +52,8 @@ interface Expected {
   mode: ConsoleMode;
   tab?: string;
   until: number;
+  /** Shown in a window; without it the output only comes through the debugger (a compound waits for text in it). */
+  window: boolean;
 }
 
 export class Consoles implements vscode.Disposable {
@@ -83,18 +86,23 @@ export class Consoles implements vscode.Disposable {
     return vscode.workspace.getConfiguration('jbRunWidget').get<boolean>('outputWindows', true);
   }
 
-  /** The next start of this configuration (of the members of a compound) shows its output in a window. */
-  expect(c: RunConfig, mode: ConsoleMode, tab?: string): void {
-    if (!this.enabled) return;
+  /**
+   * The next start of this configuration (of the members of a compound) shows its output in a window.
+   * `capture`: its output comes through the debugger even with the windows turned off.
+   */
+  expect(c: RunConfig, mode: ConsoleMode, tab?: string, capture = false): void {
+    if (!this.enabled && !capture) return;
     const now = Date.now();
     this.expected = this.expected.filter((e) => e.until > now);
-    const names = c.section === 'compounds' ? members(c.config) : [c.name];
-    for (const name of names) this.expected.push({ folder: c.folderPath, name, mode, tab: names.length === 1 ? tab : undefined, until: now + 30_000 });
+    const names = c.section === 'compounds' ? compoundMembers(c.config).map((m) => m.name) : [c.name];
+    for (const name of names) {
+      this.expected.push({ folder: c.folderPath, name, mode, tab: names.length === 1 ? tab : undefined, until: now + 30_000, window: this.enabled });
+    }
   }
 
   /** That start didn't happen. */
   forget(c: RunConfig): void {
-    const names = new Set(c.section === 'compounds' ? members(c.config) : [c.name]);
+    const names = new Set(c.section === 'compounds' ? compoundMembers(c.config).map((m) => m.name) : [c.name]);
     this.expected = this.expected.filter((e) => !names.has(e.name));
   }
 
@@ -109,8 +117,8 @@ export class Consoles implements vscode.Disposable {
     const e = candidates.find((x) => x.folder === (folder?.uri.fsPath ?? '')) ?? candidates[0];
     if (!e) return config;
     this.expected.splice(this.expected.indexOf(e), 1);
-    captureOutput(config);
-    config[MARK] = { mode: e.mode, tab: e.tab } satisfies Mark;
+    captureOutput(config, e.window);
+    if (e.window) config[MARK] = { mode: e.mode, tab: e.tab } satisfies Mark;
     return config;
   }
 
@@ -367,9 +375,10 @@ export class Consoles implements vscode.Disposable {
 
 /**
  * The console of the debugger itself for a start shown in a window: its output then comes as debugger
- * messages. Only for this start; launch.json isn't touched.
+ * messages. Only for this start; launch.json isn't touched. Without a window (`window` false) the output
+ * is in the Debug Console.
  */
-export function captureOutput(c: vscode.DebugConfiguration): void {
+export function captureOutput(c: vscode.DebugConfiguration, window = true): void {
   const type = String(c.type);
   const launch = c.request !== 'attach';
   if (PYTHON_TYPES.includes(type) && launch) {
@@ -386,17 +395,12 @@ export function captureOutput(c: vscode.DebugConfiguration): void {
     c.console = 'internalConsole';
   }
   // The window shows the output: the Debug Console doesn't need to open.
-  c.internalConsoleOptions = 'neverOpen';
+  if (window) c.internalConsoleOptions = 'neverOpen';
 }
 
 function rootOf(s: vscode.DebugSession): vscode.DebugSession {
   while (s.parentSession) s = s.parentSession;
   return s;
-}
-
-function members(config: LaunchConfig): string[] {
-  const list = Array.isArray(config.configurations) ? config.configurations : [];
-  return list.map((m) => (typeof m === 'string' ? m : (m as { name?: string })?.name)).filter((n): n is string => !!n);
 }
 
 function stopAndWait(session: vscode.DebugSession): Promise<void> {

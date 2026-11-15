@@ -2,6 +2,7 @@
 // selected one on the right, Run / Debug / Cancel / Apply / OK at the bottom.
 import '@vscode/codicons/dist/codicon.css';
 import './style.css';
+import { compoundMembers, portNumber, type Wait, writeCompound } from '../src/shared/compound';
 import { type Candidate, signature } from '../src/shared/detect';
 import { type EnvRow, joinArgs, type LaunchConfig, splitArgs, uniqueName } from '../src/shared/forms';
 import type { DebuggerInfo, DetectedFolder, DialogState, FromDialog, Interpreter, PropSchema, SaveChange, Section, ToDialog } from '../src/shared/protocol';
@@ -137,6 +138,7 @@ document.getElementById('app')!.innerHTML = `
   </footer>
   <div class="menu" id="addMenu" hidden></div>
   <div class="menu combo-menu" id="comboMenu" hidden></div>
+  <div class="menu" id="memberMenu" hidden></div>
 </div>`;
 
 const tree = $('tree');
@@ -266,6 +268,7 @@ const checked = (id: string) => !!($(id) as HTMLInputElement | null)?.checked;
 
 function renderPane(): void {
   closeCombo();
+  closeMemberMenu();
   if (paneMode === 'detect') {
     const scroll = pane.querySelector('.detect-list')?.scrollTop ?? 0;
     pane.innerHTML = detectPane();
@@ -480,18 +483,214 @@ function requestScripts(i: Item): void {
   if (!scripts.has(file)) post({ type: 'readScripts', file });
 }
 
-// ---- Compound
+// ---- Compound: its configurations in the order they start, and when each is ready for the ones below
+// it (src/shared/compound.ts). A list with + − ↑ ↓, as JetBrains lists have.
+
+type How = 'started' | 'port' | 'output' | 'exit';
+
+interface MemberRow {
+  name: string;
+  /** Another workspace folder's configuration (by folder name). */
+  folder?: string;
+  how: How;
+  /** As typed: written to launch.json once it is a port number. */
+  port: string;
+  text: string;
+}
+
+const HOWS: [How, string][] = [['started', 'started'], ['port', 'port is open'], ['output', 'output has'], ['exit', 'finished']];
+
+/**
+ * The members of each compound while the dialog is open. The last one's wait isn't written (nothing
+ * starts after it) but stays here, should it move up again.
+ */
+const memberRows = new Map<string, MemberRow[]>();
+/** The selected row of each compound's list. */
+const memberSel = new Map<string, number>();
+
+function rowsOf(i: Item): MemberRow[] {
+  let rows = memberRows.get(i.id);
+  if (!rows) {
+    rows = compoundMembers(i.config).map((m) => {
+      const w = m.wait;
+      return {
+        name: m.name, folder: m.folder,
+        how: !w ? 'started' : 'port' in w ? 'port' : 'output' in w ? 'output' : 'exit',
+        port: w && 'port' in w ? String(w.port) : '',
+        text: w && 'output' in w ? w.output : '',
+      };
+    });
+    memberRows.set(i.id, rows);
+  }
+  return rows;
+}
+
+function waitOf(r: MemberRow): Wait | undefined {
+  if (r.how === 'port') {
+    const port = portNumber(r.port);
+    return port ? { port } : undefined;
+  }
+  if (r.how === 'output') return r.text ? { output: r.text } : undefined;
+  return r.how === 'exit' ? { exit: true } : undefined;
+}
+
+function setRows(i: Item, rows: MemberRow[]): void {
+  memberRows.set(i.id, rows);
+  i.config = writeCompound(i.config, rows.map((r) => {
+    const wait = waitOf(r);
+    return { name: r.name, ...(r.folder ? { folder: r.folder } : {}), ...(wait ? { wait } : {}) };
+  }));
+}
+
+/** The configuration a member names: in the folder it names, in the compound's own, or the only one so named (as VS Code finds it). */
+function memberItem(i: Item, r: { name: string; folder?: string }): Item | undefined {
+  const named = live().filter((o) => o.section === 'configurations' && String(o.config.name) === r.name);
+  if (r.folder) return named.find((o) => o.folderName === r.folder);
+  return named.find((o) => o.folderPath === i.folderPath) ?? (named.length === 1 ? named[0] : undefined);
+}
 
 function compoundForm(i: Item): string {
-  const members = new Set((Array.isArray(i.config.configurations) ? i.config.configurations : [])
-    .map((m) => (typeof m === 'string' ? m : (m as { name?: string })?.name)).filter(Boolean) as string[]);
-  const candidates = live().filter((o) => o.section === 'configurations' && o.folderPath === i.folderPath).map((o) => String(o.config.name));
-  for (const m of members) if (!candidates.includes(m)) candidates.push(m);
-  const list = candidates.map((n) => `<label class="chk"><input type="checkbox" class="member" value="${esc(n)}" ${members.has(n) ? 'checked' : ''}><span>${esc(n)}</span></label>`).join('')
-    || '<span class="muted">No configurations in this folder yet.</span>';
-  return `<div class="grid">${field('Run together', `<div class="members">${list}</div>`)}`
+  const rows = rowsOf(i);
+  const sel = Math.min(memberSel.get(i.id) ?? 0, rows.length - 1);
+  const tb = (id: string, codicon: string, title: string, off: boolean) => `<button class="tb" id="${id}" title="${title}" ${off ? 'disabled' : ''}>${icon(codicon)}</button>`;
+  const toolbar = `<div class="mlist-toolbar">${tb('mAdd', 'add', 'Add Configuration', false)}${tb('mRemove', 'remove', 'Remove (⌫)', sel < 0)}`
+    + `${tb('mUp', 'arrow-up', 'Move Up (⌥↑)', sel <= 0)}${tb('mDown', 'arrow-down', 'Move Down (⌥↓)', sel < 0 || sel >= rows.length - 1)}</div>`;
+  const body = rows.length
+    ? (rows.length > 1 ? '<div class="mlist-head"><span>Configuration</span><span>Ready when</span></div>' : '')
+      + rows.map((r, n) => memberRowHtml(i, r, n, n === sel, n === rows.length - 1)).join('')
+    : '<div class="mlist-empty">No configurations yet: click + to add them.</div>';
+  const hint = '<div class="hint-line">They start from the top down: each one starts when the ones above it are ready.</div>';
+  return `<div class="grid">${field('Configurations', `<div class="mlist" id="mlist" tabindex="0">${toolbar}<div class="mlist-rows">${body}</div></div>${hint}`)}`
     + `<span></span><div class="ctl">${checkbox('f-stopall', 'Stop all of them when one is stopped', i.config.stopAll === true)}</div></div>`
     + beforeLaunch(i, taskOf(i));
+}
+
+function memberRowHtml(i: Item, r: MemberRow, n: number, selected: boolean, last: boolean): string {
+  const target = memberItem(i, r);
+  const iconHtml = target ? kindIconHtml(target.kind, String(target.config.type)) : icon('warning', 'ticon');
+  const where = r.folder && r.folder !== i.folderName ? `<span class="hint">${esc(r.folder)}</span>` : '';
+  let wait = '';
+  // Nothing starts after the last one: nothing waits for it.
+  if (!last) {
+    wait = `<select class="sel m-how${r.how === 'started' ? ' none' : ''}" data-m="${n}" title="When the configurations below it start">`
+      + HOWS.map(([v, l]) => `<option value="${v}" ${v === r.how ? 'selected' : ''}>${l}</option>`).join('') + '</select>';
+    if (r.how === 'port') wait += `<input class="inp m-port" data-m="${n}" value="${esc(r.port)}" placeholder="port" spellcheck="false" title="A port on this machine, open once it accepts connections">`;
+    if (r.how === 'output') wait += `<input class="inp mono m-text" data-m="${n}" value="${esc(r.text)}" placeholder="text it prints when ready" spellcheck="false">`;
+  }
+  return `<div class="mrow${selected ? ' selected' : ''}${target ? '' : ' missing'}" data-m="${n}" ${target ? '' : `title="No configuration named '${esc(r.name)}'"`}>`
+    + `<span class="mname">${iconHtml}<span class="name">${esc(r.name)}</span>${where}</span><span class="mwait">${wait}</span></div>`;
+}
+
+/** The selected row, without building the form again (the focus stays where it is). */
+function selectMember(i: Item, n: number): void {
+  const rows = rowsOf(i);
+  if (!rows.length) return;
+  n = Math.max(0, Math.min(rows.length - 1, n));
+  memberSel.set(i.id, n);
+  pane.querySelectorAll<HTMLElement>('.mrow').forEach((r) => r.classList.toggle('selected', Number(r.dataset.m) === n));
+  ($('mRemove') as HTMLButtonElement).disabled = false;
+  ($('mUp') as HTMLButtonElement).disabled = n <= 0;
+  ($('mDown') as HTMLButtonElement).disabled = n >= rows.length - 1;
+}
+
+/** Members added, removed or moved: the form again, the list focused. */
+function membersChanged(i: Item, rows: MemberRow[], sel: number): void {
+  setRows(i, rows);
+  memberSel.set(i.id, sel);
+  renderPane();
+  $('mlist')?.focus();
+  markDirty();
+}
+
+function moveMember(i: Item, by: number): void {
+  const rows = [...rowsOf(i)];
+  const at = memberSel.get(i.id) ?? 0;
+  const to = at + by;
+  if (at < 0 || at >= rows.length || to < 0 || to >= rows.length) return;
+  [rows[at], rows[to]] = [rows[to], rows[at]];
+  membersChanged(i, rows, to);
+}
+
+function removeMember(i: Item): void {
+  const rows = [...rowsOf(i)];
+  const at = memberSel.get(i.id) ?? 0;
+  if (at < 0 || at >= rows.length) return;
+  rows.splice(at, 1);
+  membersChanged(i, rows, Math.min(at, rows.length - 1));
+}
+
+/** What + offers: the configurations of the folder not in the list yet, then those of the other folders. */
+function memberCandidates(i: Item): { item: Item; folder?: string }[] {
+  const inList = new Set(rowsOf(i).map((r) => memberItem(i, r)));
+  const free = live().filter((o) => o.section === 'configurations' && !inList.has(o) && String(o.config.name ?? '').trim());
+  return [
+    ...free.filter((o) => o.folderPath === i.folderPath).map((item) => ({ item })),
+    ...free.filter((o) => o.folderPath !== i.folderPath && o.folderPath && !o.readOnly).map((item) => ({ item, folder: item.folderName })),
+  ];
+}
+
+function showMemberMenu(i: Item): void {
+  const menu = $('memberMenu');
+  const list = memberCandidates(i);
+  menu.innerHTML = '<div class="menu-title">Add Configuration</div>' + (list.length
+    ? list.map(({ item, folder }, n) => `<div class="menu-item" data-member="${n}">${kindIconHtml(item.kind, String(item.config.type))}`
+      + `<span>${esc(item.config.name)}</span>${folder ? `<span class="menu-hint">${esc(folder)}</span>` : ''}</div>`).join('')
+    : `<div class="menu-empty">${live().some((o) => o.section === 'configurations') ? 'All of them are in the list' : 'No configurations yet'}</div>`);
+  const r = $('mAdd').getBoundingClientRect();
+  menu.style.left = `${r.left}px`;
+  menu.style.top = `${r.bottom + 4}px`;
+  menu.hidden = false;
+}
+
+const closeMemberMenu = () => ($('memberMenu').hidden = true);
+
+$('memberMenu').addEventListener('click', (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>('[data-member]');
+  const i = selected();
+  if (!row || !i) return;
+  const picked = memberCandidates(i)[Number(row.dataset.member)];
+  closeMemberMenu();
+  if (!picked) return;
+  const rows = [...rowsOf(i), { name: String(picked.item.config.name), ...(picked.folder ? { folder: picked.folder } : {}), how: 'started' as How, port: '', text: '' }];
+  membersChanged(i, rows, rows.length - 1);
+});
+
+/** Typed into a row: what it waits for. */
+function memberInput(i: Item, el: HTMLInputElement | HTMLSelectElement): void {
+  const n = Number(el.dataset.m);
+  const rows = rowsOf(i).map((r) => ({ ...r }));
+  const r = rows[n];
+  if (!r) return;
+  if (el.classList.contains('m-how')) {
+    r.how = el.value as How;
+    setRows(i, rows);
+    memberSel.set(i.id, n);
+    renderPane();
+    pane.querySelector<HTMLElement>(`.m-port[data-m="${n}"], .m-text[data-m="${n}"]`)?.focus();
+    return;
+  }
+  if (el.classList.contains('m-port')) r.port = el.value;
+  else r.text = el.value;
+  setRows(i, rows);
+}
+
+/**
+ * A configuration renamed: the compounds that run it follow (their lists name it). Not when the name
+ * is ambiguous: another configuration of the folder has the old name or the new one.
+ */
+function renameInCompounds(i: Item, from: string | undefined, to: string): void {
+  if (i.section !== 'configurations' || !from || !to || from === to) return;
+  const others = live().filter((o) => o !== i && o.section === 'configurations' && o.folderPath === i.folderPath);
+  if (others.some((o) => [from, to].includes(String(o.config.name)))) return;
+  let any = false;
+  for (const c of live().filter((o) => o.section === 'compounds' && !o.readOnly)) {
+    const rows = rowsOf(c);
+    const refers = (r: MemberRow) => r.name === from && (r.folder ? r.folder === i.folderName : c.folderPath === i.folderPath);
+    if (!rows.some(refers)) continue;
+    setRows(c, rows.map((r) => (refers(r) ? { ...r, name: to } : r)));
+    any = true;
+  }
+  if (any) renderTree();
 }
 
 // ---- Any other debugger type: a form from the debugger's schema
@@ -619,10 +818,11 @@ function syncFromForm(): void {
     setTask(i);
     updateLive(i, def);
   } else if (i.kind === 'compound') {
-    const members = [...pane.querySelectorAll<HTMLInputElement>('input.member:checked')].map((m) => m.value);
-    i.config = { ...i.config, configurations: members };
-    if (checked('f-stopall')) i.config.stopAll = true;
-    else delete i.config.stopAll;
+    // (Its configurations change through the list: setRows.)
+    const c = { ...i.config };
+    if (checked('f-stopall')) c.stopAll = true;
+    else delete c.stopAll;
+    i.config = c;
     setTask(i);
   } else {
     setTask(i);
@@ -661,12 +861,16 @@ function requestValidation(): void {
     const i = selected();
     if (!i || paneMode !== 'form') return;
     if (i.kind === 'compound') {
-      // Members the folder doesn't have (the extension doesn't know the unsaved ones).
-      const names = new Set(live().filter((o) => o.section === 'configurations' && o.folderPath === i.folderPath).map((o) => String(o.config.name)));
-      const members = (Array.isArray(i.config.configurations) ? i.config.configurations : [])
-        .map((m) => (typeof m === 'string' ? m : (m as { name?: string })?.name)).filter((n): n is string => !!n);
-      const missing = members.find((m) => !names.has(m));
-      problems.set(i.id, missing ? { error: `No configuration named '${missing}'` } : members.length ? {} : { warning: 'Check the configurations to run together' });
+      // Checked here: the extension doesn't know the unsaved configurations.
+      const rows = rowsOf(i);
+      const waiting = rows.slice(0, -1);
+      const missing = rows.find((r) => !memberItem(i, r));
+      const noPort = waiting.find((r) => r.how === 'port' && !portNumber(r.port));
+      const noText = waiting.find((r) => r.how === 'output' && !r.text);
+      problems.set(i.id, missing ? { error: `No configuration named '${missing.name}'` }
+        : noPort ? { error: noPort.port.trim() ? `'${noPort.name}': ${noPort.port.trim()} isn't a port` : `'${noPort.name}': type the port to wait for` }
+        : noText ? { error: `'${noText.name}': type the text to wait for` }
+        : rows.length ? {} : { warning: 'Add the configurations to run together' });
       showProblem();
       return;
     }
@@ -699,6 +903,7 @@ pane.addEventListener('input', (e) => {
       i.config = parsed;
       jsonError = '';
       formCache.delete(i.id);
+      memberRows.delete(i.id);
       ($('f-name') as HTMLInputElement).value = String(parsed.name ?? '');
     } catch (err) {
       jsonError = (err as Error).message;
@@ -706,6 +911,8 @@ pane.addEventListener('input', (e) => {
     $('jsonError').textContent = jsonError;
   } else if (el.id === 'f-multi') {
     i.allowMultiple = (el as HTMLInputElement).checked;
+  } else if (el.closest('.mlist')) {
+    memberInput(i, el as HTMLInputElement);
   } else if (el.dataset.prop) {
     if (el.dataset.kind === 'env') return; // env rows of a generic form: handled below
     applyPropInput(i, el);
@@ -723,11 +930,27 @@ pane.addEventListener('input', (e) => {
   markDirty();
 });
 
+/** The name of the selected configuration before it was edited (to rename it in compounds). */
+let nameBefore: string | undefined;
+pane.addEventListener('focusin', (e) => {
+  const el = e.target as HTMLElement;
+  if (el.id === 'f-name') nameBefore = String(selected()?.config.name ?? '');
+  // A field of a compound's row selects the row.
+  const row = el.closest<HTMLElement>('.mrow');
+  const i = selected();
+  if (row && i) selectMember(i, Number(row.dataset.m));
+});
+
 pane.addEventListener('change', (e) => {
   if (detectEvent(e)) return;
   const i = selected();
   const el = e.target as HTMLInputElement;
   if (!i || i.readOnly || jsonMode) return;
+  if (el.id === 'f-name') {
+    renameInCompounds(i, nameBefore, el.value);
+    nameBefore = el.value;
+    return;
+  }
   const def = typeDef(i.kind);
   const id = (el.type === 'radio' ? el.name : el.id).replace(/^f-/, '');
   // Choices that show other fields rebuild the form.
@@ -811,6 +1034,21 @@ $('comboMenu').addEventListener('mousedown', (e) => {
   if (row) pickCombo(row.dataset.value ?? '');
 });
 
+// The keys of a compound's list: ↑ ↓ select, ⌥↑ ⌥↓ move, Delete removes.
+pane.addEventListener('keydown', (e) => {
+  const i = selected();
+  if ((e.target as HTMLElement).id !== 'mlist' || !i || i.readOnly) return;
+  const at = memberSel.get(i.id) ?? 0;
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    const by = e.key === 'ArrowUp' ? -1 : 1;
+    if (e.altKey) moveMember(i, by);
+    else selectMember(i, at + by);
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    removeMember(i);
+  } else return;
+  e.preventDefault();
+});
+
 pane.addEventListener('keydown', (e) => {
   const input = e.target as HTMLInputElement;
   const i = selected();
@@ -839,6 +1077,21 @@ pane.addEventListener('click', (e) => {
     return;
   }
   if (!i) return;
+  // A compound's list.
+  if (el.closest('#mAdd')) {
+    if ($('memberMenu').hidden) showMemberMenu(i);
+    else closeMemberMenu();
+    return;
+  }
+  if (el.closest('#mRemove')) return removeMember(i);
+  if (el.closest('#mUp')) return moveMember(i, -1);
+  if (el.closest('#mDown')) return moveMember(i, 1);
+  const mrow = el.closest<HTMLElement>('.mrow');
+  if (mrow && !el.closest('select, input')) {
+    selectMember(i, Number(mrow.dataset.m));
+    $('mlist').focus();
+    return;
+  }
   if (el.closest('#jsonToggle')) {
     if (jsonMode && jsonError) return;
     jsonMode = !jsonMode;
@@ -1188,6 +1441,7 @@ document.addEventListener('mousedown', (e) => {
   const menu = $('addMenu');
   if (!menu.hidden && !menu.contains(target) && !$('addBtn').contains(target)) closeMenu();
   if (!$('comboMenu').hidden && !$('comboMenu').contains(target) && !target.closest('[data-combo]')) closeCombo();
+  if (!$('memberMenu').hidden && !$('memberMenu').contains(target) && !target.closest('#mAdd')) closeMemberMenu();
 });
 
 function removeSelected(): void {
@@ -1235,6 +1489,8 @@ function validate(): string | null {
 }
 
 function save(close: boolean, run?: 'run' | 'debug'): void {
+  // ⌘Enter in the Name field: its change (a rename the compounds follow) happens first.
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
   const error = validate();
   if (error) {
     setMessage(error, true);
@@ -1288,6 +1544,11 @@ $('cancelBtn').addEventListener('click', () => post({ type: 'cancel' }));
 
 document.addEventListener('keydown', (e) => {
   if ((!$('comboMenu').hidden && comboKey(e)) || (!$('addMenu').hidden && menuKey(e))) {
+    e.preventDefault();
+    return;
+  }
+  if (!$('memberMenu').hidden && e.key === 'Escape') {
+    closeMemberMenu();
     e.preventDefault();
     return;
   }
@@ -1352,6 +1613,7 @@ function onState(s: DialogState): void {
       isNew: false, deleted: false,
     }));
     formCache.clear();
+    memberRows.clear();
     selectedId = s.selectedId ?? items.find((i) => keepSelection && selectionKey(i) === keepSelection)?.id ?? items[0]?.id;
     jsonMode = false;
     jsonError = '';

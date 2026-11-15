@@ -45,6 +45,10 @@ function makeWorkspace(dir) {
   write('tools/entry.py', "def main():\n    print('entry')\n\n\nif __name__ == \"__main__\":\n    main()\n");
   write('long.js', "setInterval(() => {}, 1000);\nconsole.log('long started');\n");
   write('quick.py', "print('python done')\n");
+  // Compounds started in turn: a server that opens its port after a while, and a client to start after it.
+  write('order/server.js', "const net = require('net');\nconsole.log('server starting');\n"
+    + "setTimeout(() => net.createServer((s) => s.end()).listen(9471, '127.0.0.1', () => console.log('server ready on 9471')), 1500);\n");
+  write('order/client.js', "console.log('client started');\n");
   write('package.json', JSON.stringify({ name: 'ws', private: true, scripts: { quick: 'node quick.js' } }, null, 2));
   const skipFiles = ['<node_internals>/**'];
   write('.vscode/launch.json', JSON.stringify({
@@ -59,6 +63,18 @@ function makeWorkspace(dir) {
       { name: 'Broken', type: 'node', request: 'launch', program: '${workspaceFolder}/missing.js', skipFiles },
       // The interpreter as the form writes it when one is chosen: no waiting for interpreter discovery.
       { name: 'Python: quick', type: 'debugpy', request: 'launch', program: '${workspaceFolder}/quick.py', console: 'integratedTerminal', python },
+      { name: 'Order: server', type: 'node', request: 'launch', program: '${workspaceFolder}/order/server.js', skipFiles },
+      { name: 'Order: client', type: 'node', request: 'launch', program: '${workspaceFolder}/order/client.js', skipFiles },
+    ],
+    // Members that wait for each other (src/shared/compound.ts), and one with a broken member.
+    compounds: [
+      { name: 'By port', configurations: ['Order: server', 'Order: client'], waitFor: { 'Order: server': { port: 9471 } } },
+      { name: 'By output', configurations: ['Order: server', 'Order: client'], waitFor: { 'Order: server': { output: 'server ready' } } },
+      { name: 'After exit', configurations: ['Node: quick', 'Order: client'], waitFor: { 'Node: quick': { exit: true } } },
+      { name: 'Never ready', configurations: ['Node: quick', 'Order: client'], waitFor: { 'Node: quick': { port: 9472 } } },
+      { name: 'Waiting', configurations: ['Node: long', 'Order: client'], waitFor: { 'Node: long': { port: 9473 } } },
+      { name: 'Stop all', configurations: ['Order: server', 'Node: long'], stopAll: true, waitFor: { 'Order: server': { port: 9471 } } },
+      { name: 'With broken', configurations: ['Order: client', 'Broken'] },
     ],
   }, null, 2));
   return dir;
@@ -119,7 +135,7 @@ try {
     ...(debugpy && python ? pythonExtensions.map((d) => `--extensionDevelopmentPath=${path.join(extensions, d)}`) : []),
     `--extensionTestsPath=${path.join(root, 'test', 'vscode.itest.cjs')}`,
     '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', ws,
-  ], { env: { ...env, JBRW_ITEST_OUT: out, JBRW_ITEST_PYTHON: debugpy && python ? '1' : '' }, stdio: 'ignore', timeout: 180_000 });
+  ], { env: { ...env, JBRW_ITEST_OUT: out, JBRW_ITEST_PYTHON: debugpy && python ? '1' : '' }, stdio: 'ignore', timeout: 240_000 });
   if (!fs.existsSync(out)) {
     console.log(`FAIL VS Code finished without results (exit ${r.status}${r.error ? `, ${r.error.message}` : ''})`);
     failures++;
