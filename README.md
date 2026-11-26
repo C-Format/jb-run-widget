@@ -8,12 +8,14 @@ Everything is stored in the usual `.vscode/launch.json`, so VS Code's own Run an
 
 On the right of the status bar:
 
-- the selected configuration with the icon of its type (Python, FastAPI, Django, npm, Cargo, Go…). Click it to pick another one from the list, which shows the icons in color: ▷ and 🐞 next to each start it right away, and Edit Configurations… is at the bottom of the list;
+- the selected configuration with the icon of its type (Python, FastAPI, Django, npm, Cargo, Go…). Click it to pick another one from the list, which shows the icons in color: ▷ and 🐞 next to each start it right away, the configurations of a folder are under its name, and Current File and Edit Configurations… are at the bottom of the list;
 - ▷ **Run** starts the configuration without the debugger. While it runs, it turns into ↻ Rerun;
 - 🐞 **Debug** starts it under the debugger. While debugging, it turns into ↻ Rerun;
 - ■ **Stop**, while the configuration runs.
 
 Run, Debug and Stop are also at the top right of editors (the `jbRunWidget.editorTitleButtons` setting turns them off).
+
+**Current File**, as in the newer JetBrains IDEs: with it selected, Run and Debug run the file of the editor as a whole, the way ⌃⇧R does (see below): a Python script, all the tests of a pytest file, a JavaScript or TypeScript file, a Go main package or the tests of a Go package, a Rust binary or test target. On a file with nothing to run, Run and Debug are greyed out.
 
 Starting a configuration that is already running asks to stop and rerun it, unless **Allow multiple instances** is on for it. Configurations that attach to a running process (Python Remote Debug, Attach to Node.js, Remote JVM Debug) have Debug only, as in JetBrains IDEs.
 
@@ -21,8 +23,10 @@ Starting a configuration that is already running asks to stop and rerun it, unle
 
 What the widget starts shows up in the **Run** and **Debug** windows of the panel, next to the Terminal, as in JetBrains IDEs:
 
-- a tab per configuration, with the icon of its type and a green dot while it runs. Running it again uses its tab; another instance of it gets a tab of its own, "Run (1)". The middle button or × closes a tab;
+- a tab per configuration, with the icon of its type and a green dot while it runs. Running it again uses its tab; another instance of it gets a tab of its own, "Run (1)". The middle button or × closes a tab; its menu (right click) has Close Tab, Close Other Tabs, Close All Tabs and **Pin Tab**. A pinned tab keeps its output: the next start of the configuration gets another tab, and Close Other Tabs and Close All Tabs leave it;
 - **Rerun** and **Stop** above the output; in the Debug window also Resume, Pause, Step Over, Step Into and Step Out, then **View Breakpoints** (VS Code's Breakpoints view) and **Mute Breakpoints**, which turns all breakpoints off and on. Threads, variables and the call stack are in VS Code's Run and Debug view;
+- ⋮ next to them: **Modify Run Configuration…** opens the configuration of the tab in the dialog (a temporary one has **Save Configuration** instead), and Pin Tab;
+- when the program stops at a breakpoint, the Debug window comes forward on its tab, as in JetBrains IDEs; the focus stays in the editor, at the breakpoint;
 - the output, starting with the command line, as in JetBrains IDEs: `/…/.venv/bin/python -m uvicorn app.main:app --reload`, `/opt/homebrew/bin/npm run dev`, `cargo run --bin core`. Errors (stderr) are in red, the program's colors are kept, and there are links: a file with a line number (a Python traceback, `src/main.rs:10:5`) opens in the editor, a URL in the browser. When the program ends, the tab says "Process finished with exit code 0";
 - on the left: the previous and next file of a traceback, soft wrap, scroll to the end and Clear All;
 - ⌘F (Ctrl+F) finds in the output: Enter and ⇧Enter go through the matches, Aa matches case, .* takes a regular expression.
@@ -47,7 +51,8 @@ Above Python's `if __name__ == "__main__":` and Go's `func main()` there are "�
 
 **Edit Configurations…** opens the dialog above the whole window:
 
-- on the left, the configurations grouped by type. **+** adds one: type to search the list. **−** removes the selected configuration, **⧉** copies it;
+- on the left, the configurations grouped by type. **+** adds one: type to search the list. **−** removes the selected configurations, **⧉** copies the selected one;
+- **folders**, as in JetBrains IDEs: 📁 puts the selected configurations (⌘-click or Ctrl-click and ⇧-click select several) into a new folder of their type and lets you name it; drag configurations into a folder, out of it, or between others to change their order. **↓a** sorts the configurations of the selected folder or type by name. Removing a folder keeps its configurations;
 - on the right, the form of the selected configuration: Name, Allow multiple instances, the fields of its type, and **Before launch** (a task to run first). **Edit as JSON** shows the launch.json entry itself, for anything the form doesn't cover;
 - Run, Debug, Cancel, Apply and OK at the bottom.
 
@@ -81,6 +86,8 @@ Configurations of any other debugger (C/C++, PlatformIO, containers and so on) g
 When the debugger of a type isn't installed, its form says which extension it needs and has an **Install** button. The form works as soon as the extension is installed.
 
 Paths are shown in full, as in JetBrains IDEs, and saved relative to `${workspaceFolder}`. Saving changes only what you edited: the comments and formatting of launch.json stay, and Undo in the launch.json editor takes the change back. Allow multiple instances is kept by the extension for the workspace, because launch.json has no such setting. Renaming a configuration renames it in the compounds that run it too.
+
+A folder is the `presentation.group` of its configurations in launch.json, which VS Code's own list of configurations groups by too; an empty folder isn't saved. The order of the tree is that of launch.json: sorting and dragging move the entries there, with the comments above them.
 
 ## Compounds in turn
 
@@ -120,7 +127,7 @@ When launch.json has no configurations yet, the dialog looks for them by itself 
 
 ## Configurations from JetBrains IDEs
 
-Open a folder that has run configurations of PyCharm, WebStorm, RustRover, GoLand or IntelliJ IDEA (in `.idea` or `.run`), and they are added to launch.json by themselves, named like **FastAPI Run (from JB)**: Python, FastAPI, Django Server, Flask Server, pytest, npm, Node.js, JavaScript Debug, Attach to Node.js, Cargo, Go Build, Go Test, Application, Remote JVM Debug and compounds of them. The interpreter, environment variables and working directory come along.
+Open a folder that has run configurations of PyCharm, WebStorm, RustRover, GoLand or IntelliJ IDEA (in `.idea` or `.run`), and they are added to launch.json by themselves, named like **FastAPI Run (from JB)**: Python, FastAPI, Django Server, Flask Server, pytest, npm, Node.js, JavaScript Debug, Attach to Node.js, Cargo, Go Build, Go Test, Application, Remote JVM Debug and compounds of them. The interpreter, environment variables, working directory and the folder they are in come along.
 
 Each configuration comes over once. Remove it here and it stays removed. Configurations you add in the IDE later come over too; changes made there to the ones already here don't. Ones without a counterpart (Docker, Shell Script and the like) are skipped, as is anything launch.json already runs the same way. The `jbRunWidget.importFromJetBrains` setting turns this off.
 
@@ -135,6 +142,8 @@ Each configuration comes over once. Remove it here and it stays removed. Configu
 | Run what the caret is on | ⌃⇧R | Ctrl+Shift+F10 |
 | Debug what the caret is on | ⌃⇧D | Ctrl+Shift+F9 |
 | Stop | ⌘F2 | Ctrl+F2 |
+
+Stop works as in JetBrains IDEs: with one configuration running it stops it; with several, it lists them to pick the one to stop, with **Stop All** at the bottom (or press Stop again).
 
 Run, Debug and the picking keys are left to the terminal while it has focus; ⌃⇧R and ⌃⇧D work in the editor. On macOS, ⌃R and ⌃D take the place of VS Code's Open Recent and Delete, ⌃⇧R that of Refactor…, and ⌘F2 is Stop only while something runs.
 

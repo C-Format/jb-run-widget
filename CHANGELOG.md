@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+- **Folders** in the Run/Debug Configurations dialog, as in JetBrains IDEs: 📁 puts the selected configurations into a new folder, drag them into a folder, out of it or between others, and **↓a** sorts them by name. ⌘-click and ⇧-click select several configurations, − removes them all. A folder is `presentation.group` in launch.json, which VS Code's own list groups by too; the order of the dialog is that of launch.json. The widget lists the configurations of a folder under its name, and the folders of JetBrains IDEs come along with their configurations.
+- **Current File** in the widget's list: with it selected, Run and Debug run the file of the editor as a whole (as ⌃⇧R does); on a file with nothing to run they are greyed out.
+- **⌘F2 (Ctrl+F2) with several configurations running** lists them to pick the one to stop, with Stop All at the bottom; with one running it stops it, as before.
+- The **Debug window comes forward** at a breakpoint, on the tab that stopped.
+- **⋮ in the Run and Debug windows**: Modify Run Configuration… (Save Configuration for a temporary one) and Pin Tab. The menu of a tab: Close Tab, Close Other Tabs, Close All Tabs and Pin Tab. A pinned tab keeps its output: the next start of the configuration gets a tab of its own.
+- Cargo: the program's arguments typed right after the options, as `cargo run` takes them (`run --bin server serve --port 80`), go to the program; they used to break the build. The hint under Command shows where the arguments go.
+
 ## 0.8.0
 
 - The **Run and Debug windows** start with the command line, as JetBrains IDEs do: the interpreter and the script or module for Python, node or npm with its full path, the Cargo command, and so on.

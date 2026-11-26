@@ -318,3 +318,26 @@ export function uniqueName(base: string, taken: Iterable<string>): string {
   if (!names.has(base)) return base;
   for (let i = 1; ; i++) if (!names.has(`${base} (${i})`)) return `${base} (${i})`;
 }
+
+// ---------------------------------------------------------------- folders
+
+/**
+ * The folder of a configuration, as JetBrains IDEs have them: `presentation.group` of launch.json, which
+ * VS Code's own list of configurations groups by too. '' when it isn't in one.
+ */
+export function groupName(c: LaunchConfig): string {
+  const p = c.presentation as { group?: unknown } | undefined;
+  return p && typeof p === 'object' && typeof p.group === 'string' ? p.group : '';
+}
+
+/** The configuration in another folder ('' for none); the rest of `presentation` (order, hidden) stays. */
+export function withGroup(c: LaunchConfig, group: string): LaunchConfig {
+  const before = c.presentation;
+  const p: Record<string, unknown> = before && typeof before === 'object' && !Array.isArray(before) ? { ...(before as Record<string, unknown>) } : {};
+  if (group) p.group = group;
+  else delete p.group;
+  const out: LaunchConfig = { ...c };
+  if (Object.keys(p).length) out.presentation = p;
+  else delete out.presentation;
+  return out;
+}

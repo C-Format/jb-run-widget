@@ -68,6 +68,8 @@ button { font: inherit; color: inherit; }
 .tab:hover .close, .tab.active .close { visibility: visible; }
 .tab .close:hover { background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-foreground); }
 .tab .close .codicon { font-size: 14px; }
+/* A pinned tab: its pin always shows (a click unpins it). */
+.tab .close.pin { visibility: visible; }
 
 /* The type icons of the dialog, with a green dot while it runs. */
 .ticon { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; position: relative; }
@@ -191,6 +193,25 @@ button { font: inherit; color: inherit; }
 }
 .out .link:hover { background: none; color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground)); }
 .out .link.current { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+
+/* ------------------------------------------------------------ menus: ⋮, a tab's */
+
+.menu {
+  position: fixed;
+  z-index: 10;
+  min-width: 200px;
+  padding: 4px;
+  border-radius: 6px;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background));
+  color: var(--vscode-menu-foreground, var(--vscode-foreground));
+  border: 1px solid var(--vscode-menu-border, var(--border));
+  box-shadow: 0 6px 18px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+}
+.menu[hidden] { display: none; }
+.menu-item { display: flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 4px; cursor: default; white-space: nowrap; user-select: none; }
+.menu-item.active { background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-menu-selectionForeground, inherit); }
+.menu-item.off { opacity: 0.45; }
+.menu-sep { height: 1px; margin: 4px 6px; background: var(--vscode-menu-separatorBackground, var(--border)); }
 
 /* ------------------------------------------------------------ ⌘F */
 

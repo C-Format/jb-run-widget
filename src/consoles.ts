@@ -44,6 +44,8 @@ interface Tab {
   threadId?: number;
   running: boolean;
   paused: boolean;
+  /** Its output is kept: the next start of the configuration goes to another tab. */
+  pinned: boolean;
   exitCode?: number;
   chunks: Chunk[];
   size: number;
@@ -72,6 +74,10 @@ export class Consoles implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   /** Starts a configuration again in a tab (Runner.start); set by extension.ts. */
   restart?: (c: RunConfig, mode: ConsoleMode, tab: string) => Promise<unknown>;
+  /** Modify Run Configuration… of the ⋮ menu: the dialog on it; set by extension.ts. */
+  edit?: (c: RunConfig) => Promise<unknown>;
+  /** Save Configuration of the ⋮ menu: a temporary one into launch.json; set by extension.ts. */
+  save?: (c: RunConfig) => Promise<unknown>;
 
   constructor(private readonly ctx: vscode.ExtensionContext, private readonly store: ConfigStore) {
     for (const mode of ['run', 'debug'] as const) {
@@ -82,6 +88,11 @@ export class Consoles implements vscode.Disposable {
       vscode.debug.registerDebugConfigurationProvider('*', { resolveDebugConfiguration: (folder, config) => this.resolveConfiguration(folder, config) }),
       vscode.debug.registerDebugAdapterTrackerFactory('*', { createDebugAdapterTracker: (s) => this.tracker(s) }),
       vscode.debug.onDidTerminateDebugSession((s) => this.ended(s)),
+      // A temporary configuration saved, one renamed or removed: what the ⋮ menu offers for the tabs.
+      store.onDidChange(() => {
+        this.sendTabs('run');
+        this.sendTabs('debug');
+      }),
     );
   }
 
@@ -109,9 +120,27 @@ export class Consoles implements vscode.Disposable {
     this.expected = this.expected.filter((e) => !names.has(e.name));
   }
 
-  /** For tests: what the windows show. */
-  snapshot(): { title: string; mode: ConsoleMode; running: boolean; exitCode?: number; text: string }[] {
-    return this.tabs.map((t) => ({ title: t.title, mode: t.mode, running: t.running, exitCode: t.exitCode, text: t.chunks.map((c) => c.text).join('') }));
+  /** For tests: what the windows show, and which tab each has in front. */
+  snapshot(): { title: string; mode: ConsoleMode; running: boolean; paused: boolean; pinned: boolean; active: boolean; exitCode?: number; text: string }[] {
+    return this.tabs.map((t) => ({
+      title: t.title, mode: t.mode, running: t.running, paused: t.paused, pinned: t.pinned, active: this.active[t.mode] === t.id,
+      exitCode: t.exitCode, text: t.chunks.map((c) => c.text).join(''),
+    }));
+  }
+
+  /** For tests: what the buttons and menus of a window do, as if clicked there. */
+  async act(mode: ConsoleMode, m: FromConsole): Promise<void> {
+    await this.onMessage(mode, m);
+  }
+
+  /** For tests: the id of a tab by its title. */
+  tabId(mode: ConsoleMode, title: string): string | undefined {
+    return this.tabs.find((t) => t.mode === mode && t.title === title)?.id;
+  }
+
+  /** For tests: which windows are on screen. */
+  shown(): Record<ConsoleMode, boolean> {
+    return { run: !!this.views.run?.visible, debug: !!this.views.debug?.visible };
   }
 
   private resolveConfiguration(folder: vscode.WorkspaceFolder | undefined, config: vscode.DebugConfiguration): vscode.DebugConfiguration {
@@ -167,7 +196,9 @@ export class Consoles implements vscode.Disposable {
     const folderPath = root.workspaceFolder?.uri.fsPath ?? '';
     const key = configKey(folderPath, 'configurations', name);
     const mode = mark.mode;
-    let tab = this.tabs.find((t) => t.id === mark.tab && !t.running) ?? this.tabs.find((t) => t.key === key && t.mode === mode && !t.running);
+    // A pinned tab keeps its output: never taken over, not even by its own Rerun.
+    const free = (t: Tab) => !t.running && !t.pinned;
+    let tab = this.tabs.find((t) => t.id === mark.tab && free(t)) ?? this.tabs.find((t) => t.key === key && t.mode === mode && free(t));
     if (tab) {
       tab.chunks = [];
       tab.size = 0;
@@ -177,7 +208,7 @@ export class Consoles implements vscode.Disposable {
       const others = this.tabs.filter((t) => t.mode === mode && t.name === name).length;
       tab = {
         id: `t${++this.seq}`, mode, key, name, title: others ? `${name} (${others})` : name, kind: 'other', type: '',
-        folderPath, running: true, paused: false, chunks: [], size: 0,
+        folderPath, running: true, paused: false, pinned: false, chunks: [], size: 0,
       };
       this.tabs.push(tab);
     }
@@ -214,7 +245,10 @@ export class Consoles implements vscode.Disposable {
         tab.paused = true;
         tab.threads = session;
         if (typeof body.threadId === 'number') tab.threadId = body.threadId;
+        // As JetBrains brings the Debug window forward at a breakpoint, on the tab that stopped.
+        this.active[tab.mode] = tab.id;
         this.sendTabs(tab.mode);
+        this.reveal(tab.mode, true);
         break;
       case 'continued':
         tab.paused = false;
@@ -255,10 +289,13 @@ export class Consoles implements vscode.Disposable {
     this.sendTabs(tab.mode);
   }
 
-  /** Shows the window when something starts in it, as JetBrains does, keeping the focus where it is. */
-  private reveal(mode: ConsoleMode): void {
+  /**
+   * Shows the window when something starts in it, as JetBrains does, keeping the focus where it is (in
+   * the editor at the breakpoint, after a stop: `always`).
+   */
+  private reveal(mode: ConsoleMode, always = false): void {
     // A compound starts several at once: one reveal is enough.
-    if (Date.now() - this.revealed < 1000) return;
+    if (!always && Date.now() - this.revealed < 1000) return;
     this.revealed = Date.now();
     const view = this.views[mode];
     if (view) {
@@ -291,7 +328,11 @@ export class Consoles implements vscode.Disposable {
   }
 
   private info(t: Tab): TabInfo {
-    return { id: t.id, title: t.title, kind: t.kind, type: t.type, running: t.running, paused: t.paused };
+    const c = this.store.find(t.key);
+    return {
+      id: t.id, title: t.title, kind: t.kind, type: t.type, running: t.running, paused: t.paused, pinned: t.pinned,
+      config: !c || c.readOnly ? 'none' : c.temporary ? 'temporary' : 'saved',
+    };
   }
 
   private sendTabs(mode: ConsoleMode): void {
@@ -326,6 +367,11 @@ export class Consoles implements vscode.Disposable {
       this.setMuted(!this.muted);
       return;
     }
+    // Close Other Tabs, Close All Tabs: the pinned ones stay.
+    if (m.type === 'closeOthers') {
+      await this.close(mode, this.tabs.filter((t) => t.mode === mode && t.id !== m.id && !t.pinned));
+      return;
+    }
     const tab = this.tabs.find((t) => t.id === m.id);
     if (!tab) return;
     switch (m.type) {
@@ -346,19 +392,41 @@ export class Consoles implements vscode.Disposable {
         tab.size = 0;
         break;
       case 'close':
-        if (tab.running) {
-          const choice = await vscode.window.showWarningMessage(`'${tab.title}' is running`, { modal: true, detail: 'Stop it?' }, 'Stop');
-          if (choice !== 'Stop') return;
-          if (tab.session) await stopAndWait(tab.session);
-        }
-        this.tabs = this.tabs.filter((t) => t !== tab);
-        if (this.active[mode] === tab.id) this.active[mode] = this.tabs.filter((t) => t.mode === mode).pop()?.id;
+        await this.close(mode, [tab]);
+        break;
+      case 'pin':
+        tab.pinned = m.pinned;
         this.sendTabs(mode);
         break;
+      case 'edit': {
+        const c = this.store.find(tab.key);
+        if (c && !c.temporary) await this.edit?.(c);
+        break;
+      }
+      case 'save': {
+        const c = this.store.find(tab.key);
+        if (c?.temporary) await this.save?.(c);
+        break;
+      }
       case 'open':
         await this.open(tab, m.path, m.line, m.col);
         break;
     }
+  }
+
+  /** Closes tabs; those still running are stopped first, once that is confirmed. */
+  private async close(mode: ConsoleMode, tabs: Tab[]): Promise<void> {
+    if (!tabs.length) return;
+    const running = tabs.filter((t) => t.running);
+    if (running.length) {
+      const what = running.length === 1 ? `'${running[0].title}' is running` : `${running.length} of them are running: ${running.map((t) => `'${t.title}'`).join(', ')}`;
+      const choice = await vscode.window.showWarningMessage(what, { modal: true, detail: running.length === 1 ? 'Stop it?' : 'Stop them?' }, 'Stop');
+      if (choice !== 'Stop') return;
+      await Promise.all(running.map((t) => (t.session ? stopAndWait(t.session) : undefined)));
+    }
+    this.tabs = this.tabs.filter((t) => !tabs.includes(t));
+    if (!this.tabs.some((t) => t.id === this.active[mode])) this.active[mode] = this.tabs.filter((t) => t.mode === mode).pop()?.id;
+    this.sendTabs(mode);
   }
 
   private async rerun(tab: Tab): Promise<void> {

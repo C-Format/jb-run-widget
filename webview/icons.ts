@@ -23,5 +23,6 @@ const SVG: Record<TypeIcon, string> = {
 
 export function kindIconHtml(kind: Kind, type?: string): string {
   const icon = typeIcon(kind, type);
-  return 'svg' in icon ? `<span class="ticon">${SVG[icon.svg]}</span>` : `<span class="ticon codicon codicon-${icon.codicon}"></span>`;
+  // (Trimmed: the line break at the end of the file would be text of the row.)
+  return 'svg' in icon ? `<span class="ticon">${SVG[icon.svg].trim()}</span>` : `<span class="ticon codicon codicon-${icon.codicon}"></span>`;
 }

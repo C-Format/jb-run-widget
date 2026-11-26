@@ -20,6 +20,10 @@ export interface TabInfo {
   running: boolean;
   /** Debug window: stopped at a breakpoint or paused. */
   paused: boolean;
+  /** Kept: the next start of the configuration doesn't take it over, Close Others and Close All leave it. */
+  pinned: boolean;
+  /** Its configuration: in launch.json (Modify Run Configuration…), temporary (Save Configuration), or neither. */
+  config: 'saved' | 'temporary' | 'none';
 }
 
 export type StepAction = 'continue' | 'pause' | 'next' | 'stepIn' | 'stepOut';
@@ -36,6 +40,13 @@ export type FromConsole =
   | { type: 'ready' }
   | { type: 'select'; id: string }
   | { type: 'close'; id: string }
+  /** The other tabs of the window but the pinned ones (`id` undefined: all of them but the pinned ones). */
+  | { type: 'closeOthers'; id?: string }
+  | { type: 'pin'; id: string; pinned: boolean }
+  /** Modify Run Configuration… */
+  | { type: 'edit'; id: string }
+  /** Save Configuration (a temporary one). */
+  | { type: 'save'; id: string }
   | { type: 'rerun'; id: string }
   | { type: 'stop'; id: string }
   | { type: 'step'; id: string; action: StepAction }

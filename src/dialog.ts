@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import { collectDebuggers } from './debuggers';
 import { detectInWorkspace } from './detect';
 import { disk } from './files';
-import type { Change } from './launchFile';
+import type { Change, Order } from './launchFile';
 import { ModalSize, ModalWindow } from './modal';
 import { describeInterpreter, detectAppIn, findInterpreters, resolveInterpreter } from './python';
 import type { Runner } from './runner';
@@ -165,7 +165,9 @@ export class ConfigurationsDialog implements vscode.Disposable {
           list.push({ section: ch.section, index: ch.index, name: ch.name, config: ch.config });
           byFolder.set(ch.folderPath, list);
         }
-        await this.store.save(byFolder);
+        const order = new Map<string, Order>();
+        for (const o of m.order ?? []) order.set(o.folderPath, { ...order.get(o.folderPath), [o.section]: o.names });
+        await this.store.save(byFolder, order);
         const multiple: Record<string, boolean> = {};
         for (const [id, on] of Object.entries(m.allowMultiple)) {
           const [folderPath, section, name] = id.split('\u0000');

@@ -64,8 +64,9 @@ $('app').innerHTML = `
     <span class="sep"></span>
     <button class="tb" id="viewBreakpoints" title="View Breakpoints">${VIEW_BREAKPOINTS}</button>
     <button class="tb" id="muteBreakpoints" title="Mute Breakpoints">${MUTE_BREAKPOINTS}</button>
+    ${button('more', 'kebab-vertical', 'More')}
     <span class="sep"></span>
-    <button class="link" id="variables" title="Threads, variables and the call stack are in the Run and Debug view">${icon('variable-group')}Threads &amp; Variables</button>` : ''}
+    <button class="link" id="variables" title="Threads, variables and the call stack are in the Run and Debug view">${icon('variable-group')}Threads &amp; Variables</button>` : button('more', 'kebab-vertical', 'More')}
   </div>
   <div class="find" id="find" hidden>
     ${icon('search', 'find-icon')}<input class="find-input" id="findInput" placeholder="Find" spellcheck="false">
@@ -86,14 +87,18 @@ $('app').innerHTML = `
     </div>
     <div class="outs" id="outs"></div>
   </div>
+  <div class="menu" id="menu" hidden></div>
 </div>`;
 
 // ---------------------------------------------------------------- tabs and buttons
 
 function renderTabs(): void {
-  $('tabs').innerHTML = tabs.map((t) => `<div class="tab ${t.id === active ? 'active' : ''} ${t.running ? 'running' : ''}" data-id="${esc(t.id)}" title="${esc(t.title)}">`
+  // A pinned tab shows its pin where the others have ×: a click unpins it.
+  $('tabs').innerHTML = tabs.map((t) => `<div class="tab ${t.id === active ? 'active' : ''} ${t.running ? 'running' : ''} ${t.pinned ? 'pinned' : ''}" data-id="${esc(t.id)}" title="${esc(t.title)}">`
     + `${kindIconHtml(t.kind, t.type)}<span class="title">${esc(t.title)}</span>`
-    + `<button class="close" data-close="${esc(t.id)}" title="Close">${icon('close')}</button></div>`).join('');
+    + (t.pinned
+      ? `<button class="close pin" data-unpin="${esc(t.id)}" title="Unpin Tab">${icon('pinned')}</button></div>`
+      : `<button class="close" data-close="${esc(t.id)}" title="Close">${icon('close')}</button></div>`)).join('');
   for (const [id, out] of outputs) out.el.hidden = id !== active;
   const empty = !tabs.length;
   $('outs').classList.toggle('empty', empty);
@@ -113,6 +118,7 @@ function updateButtons(): void {
   };
   set('rerun', !!t);
   set('stop', !!t?.running);
+  set('more', !!t);
   set('continue', !!t?.running && t.paused);
   set('pause', !!t?.running && !t.paused);
   for (const id of ['next', 'stepIn', 'stepOut']) set(id, !!t?.running && t.paused);
@@ -129,15 +135,122 @@ $('tabs').addEventListener('click', (e) => {
     post({ type: 'close', id: close.dataset.close! });
     return;
   }
+  const unpin = target.closest<HTMLElement>('[data-unpin]');
+  if (unpin) {
+    post({ type: 'pin', id: unpin.dataset.unpin!, pinned: false });
+    return;
+  }
   const tab = target.closest<HTMLElement>('.tab');
   if (tab?.dataset.id) select(tab.dataset.id);
 });
 
-// The middle button closes a tab, as in JetBrains IDEs.
+// The middle button closes a tab, as in JetBrains IDEs (a pinned one stays).
 $('tabs').addEventListener('auxclick', (e) => {
   const tab = (e.target as HTMLElement).closest<HTMLElement>('.tab');
-  if (e.button === 1 && tab?.dataset.id) post({ type: 'close', id: tab.dataset.id });
+  if (e.button === 1 && tab?.dataset.id && !tab.classList.contains('pinned')) post({ type: 'close', id: tab.dataset.id });
 });
+
+// The menu of a tab: Close, Close Other Tabs, Close All Tabs, Pin Tab.
+$('tabs').addEventListener('contextmenu', (e) => {
+  const id = (e.target as HTMLElement).closest<HTMLElement>('.tab')?.dataset.id;
+  const t = tabs.find((x) => x.id === id);
+  if (!t) return;
+  e.preventDefault();
+  if (t.id !== active) select(t.id);
+  showMenu([
+    { label: 'Close Tab', run: () => post({ type: 'close', id: t.id }) },
+    { label: 'Close Other Tabs', run: () => post({ type: 'closeOthers', id: t.id }), off: !tabs.some((x) => x.id !== t.id && !x.pinned) },
+    { label: 'Close All Tabs', run: () => post({ type: 'closeOthers' }), off: !tabs.some((x) => !x.pinned) },
+    'sep',
+    { label: t.pinned ? 'Unpin Tab' : 'Pin Tab', run: () => post({ type: 'pin', id: t.id, pinned: !t.pinned }) },
+  ], e.clientX, e.clientY);
+});
+
+// ⋮: the configuration of the tab, and pinning it.
+$('more').addEventListener('click', () => {
+  const t = tabs.find((x) => x.id === active);
+  if (!t) return;
+  if (!$('menu').hidden) return closeMenu();
+  const r = $('more').getBoundingClientRect();
+  showMenu([
+    { label: 'Modify Run Configuration…', run: () => post({ type: 'edit', id: t.id }), off: t.config !== 'saved' },
+    ...(t.config === 'temporary' ? [{ label: 'Save Configuration', run: () => post({ type: 'save', id: t.id }) }] : []),
+    'sep',
+    { label: t.pinned ? 'Unpin Tab' : 'Pin Tab', run: () => post({ type: 'pin', id: t.id, pinned: !t.pinned }) },
+  ], r.left, r.bottom + 2);
+});
+
+// ---------------------------------------------------------------- the menus (⋮, a tab's)
+
+interface MenuEntry {
+  label: string;
+  run: () => void;
+  /** Shown, not available. */
+  off?: boolean;
+}
+
+let menuEntries: (MenuEntry | 'sep')[] = [];
+let menuActive = -1;
+
+function showMenu(entries: (MenuEntry | 'sep')[], x: number, y: number): void {
+  const menu = $('menu');
+  menuEntries = entries;
+  menuActive = -1;
+  menu.innerHTML = entries.map((e, n) => (e === 'sep' ? '<div class="menu-sep"></div>'
+    : `<div class="menu-item${e.off ? ' off' : ''}" data-n="${n}">${esc(e.label)}</div>`)).join('');
+  menu.hidden = false;
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  // Inside the window, as close to the point as it fits.
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(2, Math.min(x, innerWidth - r.width - 4))}px`;
+  menu.style.top = `${Math.max(2, y + r.height > innerHeight - 4 ? y - r.height : y)}px`;
+}
+
+function closeMenu(): void {
+  $('menu').hidden = true;
+}
+
+function pickMenu(n: number): void {
+  const e = menuEntries[n];
+  if (!e || e === 'sep' || e.off) return;
+  closeMenu();
+  e.run();
+}
+
+$('menu').addEventListener('click', (e) => {
+  const item = (e.target as HTMLElement).closest<HTMLElement>('.menu-item');
+  if (item) pickMenu(Number(item.dataset.n));
+});
+
+$('menu').addEventListener('mousemove', (e) => {
+  const item = (e.target as HTMLElement).closest<HTMLElement>('.menu-item');
+  $('menu').querySelectorAll('.active').forEach((x) => x.classList.remove('active'));
+  if (item && !item.classList.contains('off')) {
+    item.classList.add('active');
+    menuActive = Number(item.dataset.n);
+  }
+});
+
+document.addEventListener('mousedown', (e) => {
+  if (!$('menu').hidden && !$('menu').contains(e.target as Node) && !(e.target as HTMLElement).closest('#more')) closeMenu();
+});
+window.addEventListener('blur', closeMenu);
+
+/** Keys while a menu is open: ↑ ↓ Enter Esc; true when handled. */
+function menuKey(e: KeyboardEvent): boolean {
+  if ($('menu').hidden) return false;
+  const usable = menuEntries.map((x, n) => (x !== 'sep' && !x.off ? n : -1)).filter((n) => n >= 0);
+  if (e.key === 'Escape') closeMenu();
+  else if (e.key === 'Enter') pickMenu(menuActive);
+  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const at = usable.indexOf(menuActive);
+    const next = e.key === 'ArrowDown' ? (at + 1) % usable.length : at <= 0 ? usable.length - 1 : at - 1;
+    menuActive = usable[next] ?? -1;
+    $('menu').querySelectorAll('.menu-item').forEach((x) => x.classList.toggle('active', Number((x as HTMLElement).dataset.n) === menuActive));
+  } else return false;
+  return true;
+}
 
 function select(id: string): void {
   active = id;
@@ -476,6 +589,10 @@ $('findRegex').addEventListener('click', () => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (menuKey(e)) {
+    e.preventDefault();
+    return;
+  }
   const mod = e.metaKey || e.ctrlKey;
   if (mod && !e.altKey && e.key.toLowerCase() === 'f') {
     e.preventDefault();

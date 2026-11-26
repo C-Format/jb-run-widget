@@ -22,6 +22,11 @@ type Entry = [string, LaunchConfig, ('configurations' | 'compounds')?];
 const entries: Entry[] = [
   ['fastapi', { name: 'Run', type: 'debugpy', request: 'launch', module: 'uvicorn', args: ['app.asgi:app', '--host', '0.0.0.0', '--reload'],
     python: '${workspaceFolder}/venv/bin/python', env: { PYTHONPATH: '${workspaceFolder}' }, justMyCode: false, jinja: true }],
+  // Two more FastAPI apps in a folder (presentation.group).
+  ['fastapi-admin', { name: 'Admin API', type: 'debugpy', request: 'launch', module: 'uvicorn', args: ['admin.main:app', '--port', '8001'], jinja: true,
+    presentation: { group: 'Services' } }],
+  ['fastapi-billing', { name: 'Billing API', type: 'debugpy', request: 'launch', module: 'uvicorn', args: ['billing.main:app', '--port', '8002'], jinja: true,
+    presentation: { group: 'Services' } }],
   ['python', { name: 'Migrate', type: 'debugpy', request: 'launch', module: 'alembic', args: ['upgrade', 'head'] }],
   ['current', { name: 'Current File', type: 'debugpy', request: 'launch', program: '${file}', console: 'integratedTerminal' }],
   ['django', { name: 'Admin', type: 'debugpy', request: 'launch', program: '${workspaceFolder}/manage.py', args: ['runserver', '0.0.0.0:8000'], django: true, autoStartBrowser: false }],
@@ -214,6 +219,52 @@ window.__onPost = (m) => { if (m.type === 'save') sent.push(m); };
 })();
 `;
 
+/**
+ * Folders and order: ⌘-click two configurations, Move Into New Folder, rename it (another folder's name
+ * isn't taken), drag one in front of another, Sort Configurations, drag one out onto its type; then OK.
+ */
+const FOLDERS = `${HELPERS}
+const sent = [];
+const checks = {};
+window.__onPost = (m) => { if (m.type === 'save') sent.push(m); };
+const rows = () => [...document.querySelectorAll('#tree .row')].map((r) => (r.classList.contains('group') ? '' : r.classList.contains('folder') ? '  [' : '    ')
+  + r.textContent.trim() + (r.classList.contains('folder') ? ']' : '') + (r.classList.contains('selected') ? ' *' : '')).slice(0, 7);
+const item = (page) => '.row.item[data-id="c' + ${JSON.stringify(Object.fromEntries(entries.map(([p], i) => [p, i])))}[page] + '"]';
+const drag = (fromSel, toSel, where) => {
+  const from = $(fromSel), to = $(toSel), dt = new DataTransfer();
+  from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+  const r = to.getBoundingClientRect();
+  const opts = { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 30, clientY: where === 'before' ? r.top + 3 : where === 'after' ? r.bottom - 3 : r.top + r.height / 2 };
+  to.dispatchEvent(new DragEvent('dragover', opts));
+  checks['mark ' + where] = [...to.classList].filter((c) => c.startsWith('drop-')).join(' ');
+  to.dispatchEvent(new DragEvent('drop', opts));
+  from.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+};
+(async () => {
+  await wait(400);
+  checks.before = rows();
+  click(item('fastapi'));
+  $(item('fastapi-admin')).dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }));
+  checks.folderButton = $('#folderBtn').title;
+  click('#folderBtn'); await wait(30);
+  checks.nameFocused = document.activeElement?.id === 'folderName' && $('#folderName').value;
+  type('#folderName', 'Services'); await wait(20);
+  checks.taken = $('#problem').textContent;
+  type('#folderName', 'Backends'); await wait(20);
+  checks.inFolder = rows();
+  drag(item('fastapi-billing'), item('fastapi'), 'before'); await wait(20);
+  checks.dragged = rows();
+  click(item('fastapi')); click('#sortBtn'); await wait(20);
+  checks.sorted = rows();
+  drag(item('fastapi'), '.row.group[data-group="fastapi"]', 'into'); await wait(20);
+  checks.out = rows();
+  checks.applyOn = !$('#applyBtn').disabled;
+  click('#okBtn');
+  await wait(100);
+  document.getElementById('out').textContent = JSON.stringify({ checks, sent: sent.map((m) => ({ changes: m.changes.map((c) => [c.config?.name, c.config?.presentation]), order: m.order })) }, null, 1);
+})();
+`;
+
 /** `problems`: what the extension answers about configurations, by name (errors under the form). */
 function page(name: string, s: DialogState, script = '', problems: Record<string, { error?: string; warning?: string }> = {}): void {
   const html = `<!DOCTYPE html><html><head><meta charset="UTF-8">
@@ -256,6 +307,19 @@ page('fastapi-error', state(at('fastapi')), '', { Run: { error: `Application fil
 // No configurations yet: the dialog looks for them by itself.
 page('empty', state(0, allDebuggers, false));
 page('interact', state(at('fastapi')), INTERACT);
+page('folders-interact', state(at('fastapi')), FOLDERS);
+// The folder selected: its name on the right, as in JetBrains.
+page('folder', state(at('fastapi-admin')), `${HELPERS}(async () => { await wait(300); click('.row.folder'); })();`);
+// Dragging: "Run" over the line between the two in the folder, and over the folder.
+for (const [name, target, y] of [['drag-between', 'c2', 'top'], ['drag-into', '', 'middle']] as const) {
+  page(`folders-${name}`, state(at('fastapi')), `${HELPERS}(async () => {
+    await wait(300);
+    const from = $('.row.item[data-id="c0"]'), to = ${target ? `$('.row.item[data-id="${target}"]')` : "$('.row.folder')"}, dt = new DataTransfer();
+    from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+    const r = to.getBoundingClientRect();
+    to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 30, clientY: ${y === 'top' ? 'r.top + 3' : 'r.top + r.height / 2'} }));
+  })();`);
+}
 // ---------------------------------------------------------------- the Run and Debug windows (media/console.*)
 
 /** A window page: the extension's messages played to it, and `script` run after. */
@@ -299,16 +363,16 @@ const uvicorn = (port: number): Chunk[] => [
 windowPage('window-run', 'run', {
   type: 'init', mode: 'run', active: 'r2',
   tabs: [
-    { id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false },
-    { id: 'r2', title: 'Run (1)', kind: 'fastapi', type: 'debugpy', running: true, paused: false },
-    { id: 'r3', title: 'web: dev', kind: 'npm', type: 'node', running: false, paused: false },
+    { id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false, pinned: true, config: 'saved' },
+    { id: 'r2', title: 'Run (1)', kind: 'fastapi', type: 'debugpy', running: true, paused: false, pinned: false, config: 'saved' },
+    { id: 'r3', title: 'web: dev', kind: 'npm', type: 'node', running: false, paused: false, pinned: false, config: 'temporary' },
   ],
   content: { r1: uvicorn(8000), r2: uvicorn(8001), r3: [cmd('/opt/homebrew/bin/npm run dev'), out('\n> web@0.1.0 dev\n> vite\n\n  VITE v5.4.2  ready in 312 ms\n\n  ➜  Local:   http://localhost:5173/\n'), { text: '\nProcess finished with exit code 0\n', cat: 'info' }] },
   muted: false,
 });
 windowPage('window-debug', 'debug', {
   type: 'init', mode: 'debug', active: 'd1',
-  tabs: [{ id: 'd1', title: 'Admin', kind: 'django', type: 'debugpy', running: true, paused: true }],
+  tabs: [{ id: 'd1', title: 'Admin', kind: 'django', type: 'debugpy', running: true, paused: true, pinned: false, config: 'saved' }],
   content: { d1: [cmd(`${folder}/.venv/bin/python ${folder}/manage.py runserver 0.0.0.0:8000`), err('Watching for file changes with StatReloader\n'),
     out('Performing system checks...\n\nSystem check identified no issues (0 silenced).\nNovember 15, 2026 - 18:53:15\nDjango version 4.2.16, using settings \'portal.settings\'\n')] },
   muted: true,
@@ -317,7 +381,7 @@ windowPage('window-empty', 'run', { type: 'init', mode: 'run', tabs: [], content
 // View Breakpoints and Mute Breakpoints: what they send, and the pressed Mute once the extension says so.
 windowPage('window-debug-interact', 'debug', {
   type: 'init', mode: 'debug', active: 'd1',
-  tabs: [{ id: 'd1', title: 'Admin', kind: 'django', type: 'debugpy', running: true, paused: false }],
+  tabs: [{ id: 'd1', title: 'Admin', kind: 'django', type: 'debugpy', running: true, paused: false, pinned: false, config: 'saved' }],
   content: { d1: [cmd('/usr/bin/python3 manage.py runserver')] },
   muted: false,
 }, `setTimeout(() => {
@@ -334,7 +398,7 @@ windowPage('window-debug-interact', 'debug', {
 // ⌘F, "INFO": every match lit, the current one apart, "1 of N".
 windowPage('window-find', 'run', {
   type: 'init', mode: 'run', active: 'r1',
-  tabs: [{ id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false }],
+  tabs: [{ id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false, pinned: false, config: 'saved' }],
   content: { r1: uvicorn(8000) },
   muted: false,
 }, `setTimeout(() => {
@@ -348,7 +412,7 @@ windowPage('window-find', 'run', {
 // Clicks: a URL, a traceback file, Up to the previous file link, Rerun, the middle button on a tab.
 windowPage('window-interact', 'run', {
   type: 'init', mode: 'run', active: 'r1',
-  tabs: [{ id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false }],
+  tabs: [{ id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false, pinned: false, config: 'saved' }],
   content: { r1: uvicorn(8000) },
   muted: false,
 }, `setTimeout(() => {
@@ -363,6 +427,43 @@ windowPage('window-interact', 'run', {
     const lines = [...document.querySelectorAll('.out .line')].map((l) => l.textContent);
     document.getElementById('out').textContent = JSON.stringify({ sent: sent.filter((m) => m.type !== 'ready'), last: lines.slice(-2) });
   }, 100);
+}, 300);`);
+
+// ⋮ and the menu of a tab: "Run" is pinned, "web: dev" a temporary configuration.
+const runTabs = (active: string): Extract<ToConsole, { type: 'init' }> => ({
+  type: 'init', mode: 'run', active,
+  tabs: [
+    { id: 'r1', title: 'Run', kind: 'fastapi', type: 'debugpy', running: true, paused: false, pinned: true, config: 'saved' },
+    { id: 'r2', title: 'Run (1)', kind: 'fastapi', type: 'debugpy', running: true, paused: false, pinned: false, config: 'saved' },
+    { id: 'r3', title: 'web: dev', kind: 'npm', type: 'node', running: false, paused: false, pinned: false, config: 'temporary' },
+  ],
+  content: { r1: uvicorn(8000), r2: uvicorn(8001), r3: [cmd('/opt/homebrew/bin/npm run dev')] },
+  muted: false,
+});
+const MENU_HELPERS = `const click = (el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+const tab = (id) => document.querySelector('.tab[data-id="' + id + '"]');
+const menu = () => [...document.querySelectorAll('#menu .menu-item, #menu .menu-sep')].map((e) => (e.classList.contains('menu-sep') ? '---' : e.textContent + (e.classList.contains('off') ? ' (off)' : '')));
+const pick = (label) => click([...document.querySelectorAll('#menu .menu-item')].find((e) => e.textContent === label));`;
+windowPage('window-more', 'run', runTabs('r3'), `${MENU_HELPERS} setTimeout(() => click(document.getElementById('more')), 300);`);
+windowPage('window-tab-menu', 'run', runTabs('r2'), `${MENU_HELPERS} setTimeout(() => {
+  const r = tab('r2').getBoundingClientRect();
+  tab('r2').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.bottom - 6 }));
+}, 300);`);
+windowPage('window-menu-interact', 'run', runTabs('r2'), `${MENU_HELPERS} setTimeout(() => {
+  const out = {};
+  tab('r2').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 20 }));
+  out.tabMenu = menu();
+  pick('Close Other Tabs');
+  click(document.getElementById('more'));
+  out.moreSaved = menu();
+  pick('Pin Tab');
+  click(tab('r3'));
+  click(document.getElementById('more'));
+  out.moreTemporary = menu();
+  pick('Save Configuration');
+  click(tab('r1').querySelector('[data-unpin]'));
+  tab('r1').dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+  document.getElementById('out').textContent = JSON.stringify({ ...out, sent: sent.filter((m) => !['ready', 'select'].includes(m.type)) });
 }, 300);`);
 
 console.log(`${outDir}: ${allDebuggers.length} debuggers (${allDebuggers.map((d) => d.type).join(', ')})`);

@@ -2,7 +2,7 @@
 // .run/*.run.xml) as launch.json entries, for the automatic import. A configuration without a
 // counterpart here, or without the settings it needs, is skipped. Pure code: tested in Node.
 import {
-  baseName, detectFastApiApp, dirOf, type LaunchConfig, norm, relative, splitArgs, storePath, WORKSPACE,
+  baseName, detectFastApiApp, dirOf, type LaunchConfig, norm, relative, splitArgs, storePath, withGroup, WORKSPACE,
 } from './forms';
 import { type Kind, kindOf, typeDef } from './types';
 import { parseXml, type XmlElement } from './xml';
@@ -95,6 +95,8 @@ export function convertJb(c: JbConfiguration, ctx: JbContext): JbImport | undefi
     return out;
   };
   const withEnv = (env: Record<string, string>) => (Object.keys(env).length ? { env } : {});
+  /** The folder of the dialog it is in there: the same folder here (`presentation.group`). */
+  const inFolder = (config: LaunchConfig) => withGroup(config, el.attrs.folderName?.trim() ?? '');
   /** A working directory other than the project folder (the default of the debuggers). */
   const cwdOf = (p: string | undefined) => (p && abs(p) !== folder ? { cwd: stored(p) } : {});
 
@@ -319,7 +321,7 @@ export function convertJb(c: JbConfiguration, ctx: JbContext): JbImport | undefi
       const members = el.children.filter((e) => e.tag === 'toRun' && e.attrs.name && e.attrs.type).map((e) => jbKey({ type: e.attrs.type, name: e.attrs.name }));
       if (!members.length) return undefined;
       const name = jbImportName('compound', c.name);
-      return { kind: 'compound', name, section: 'compounds', config: { name, configurations: [] }, members };
+      return { kind: 'compound', name, section: 'compounds', config: inFolder({ name, configurations: [] }), members };
     }
     default:
       return undefined; // Docker, Shell Script, Python Debug Server (pydevd, not debugpy)…
@@ -327,5 +329,5 @@ export function convertJb(c: JbConfiguration, ctx: JbContext): JbImport | undefi
   const kind = kindOf(config);
   if (kind === 'other' || (expected && kind !== expected)) return undefined;
   const name = jbImportName(kind, c.name);
-  return { kind, name, section: 'configurations', config: { name, ...config } };
+  return { kind, name, section: 'configurations', config: inFolder({ name, ...config }) };
 }

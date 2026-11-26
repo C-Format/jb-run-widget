@@ -56,20 +56,20 @@ button { font: inherit; color: inherit; }
 .tb:disabled { opacity: 0.4; cursor: default; background: none; }
 
 .tree { flex: 1; overflow: auto; padding: 2px 0 8px; outline: none; }
+/* Types, their folders, configurations: --level is the depth. */
 .row {
+  position: relative;
   height: var(--row);
   display: flex;
   align-items: center;
   gap: 6px;
   margin: 0 6px;
-  padding: 0 8px;
+  padding: 0 8px 0 calc(2px + var(--level, 0) * 16px);
   border-radius: 4px;
   white-space: nowrap;
   user-select: none;
   cursor: default;
 }
-.row.group { padding-left: 2px; }
-.row.item { padding-left: 32px; position: relative; }
 .row:hover { background: var(--vscode-list-hoverBackground); }
 .row.selected { background: var(--vscode-list-inactiveSelectionBackground); }
 .tree:focus .row.selected { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
@@ -77,7 +77,22 @@ button { font: inherit; color: inherit; }
 .row.dirty .name { font-style: italic; }
 .row.dirty .name::after { content: ' •'; color: var(--muted); }
 .row .hint { color: var(--muted); margin-left: auto; font-size: 0.92em; }
-.twisty { color: var(--muted); }
+.twisty { width: 16px; flex: none; color: var(--muted); }
+/* Where dragged configurations go: into a folder (or out of folders, onto their type), or between two. */
+.row.drop-into { background: var(--vscode-list-dropBackground, rgba(128, 128, 128, 0.3)); }
+.row.drop-before::before, .row.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--vscode-list-dropBetweenBackground, var(--vscode-focusBorder));
+  pointer-events: none;
+}
+.row.drop-before::before { top: -1px; }
+.row.drop-after::after { bottom: -1px; }
+.svg-icon { display: block; }
 .ticon { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; position: relative; }
 .ticon svg { display: block; }
 .ticon.codicon { font-size: 16px; color: var(--muted); }
@@ -155,6 +170,15 @@ button { font: inherit; color: inherit; }
 }
 .pane-head .inp.name { width: 280px; flex: none; }
 .json-toggle { margin-left: auto; }
+/* A folder selected in the tree. */
+.folder-info p { margin: 0 0 8px; line-height: 1.5; }
+.folder-info code {
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.95em;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15));
+}
 
 /* One label width for every grid, so the main fields and the sections line up. */
 .grid {
@@ -177,7 +201,8 @@ button { font: inherit; color: inherit; }
   border-radius: 3px;
   user-select: text;
 }
-.hint-line code { padding: 0 4px; font-size: 0.95em; white-space: pre-wrap; word-break: break-all; }
+/* A short example moves to the next line whole; a long one (a path) wraps inside. */
+.hint-line code { display: inline-block; max-width: 100%; vertical-align: top; padding: 0 4px; font-size: 0.95em; white-space: pre-wrap; word-break: break-all; }
 /* A read-only value to copy (the remote JVM's agent line). */
 .static-val { display: flex; align-items: flex-start; gap: 6px; min-height: 28px; padding: 5px 4px 5px 8px; word-break: break-all; color: var(--vscode-foreground); }
 .static-val span { flex: 1; padding-top: 1px; }

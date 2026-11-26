@@ -60,6 +60,7 @@ exports.run = async () => {
       && fastapi.cwd === '${workspaceFolder}/backend' && fastapi.python === '${workspaceFolder}/backend/.venv/bin/python', fastapi);
     check('…without Docker, and without what launch.json has already (npm: quick)',
       !names().some((n) => /Docker|quick \(from JB\)/.test(n)), names());
+    check('…in the folder it has in the IDE (presentation.group)', fastapi?.presentation?.group === 'Backends', fastapi?.presentation);
     const compound = (launch().compounds ?? []).find((c) => c.name === 'Compound All (from JB)');
     check('…the compound with the members that came over', JSON.stringify(compound?.configurations) === JSON.stringify(['FastAPI Run (from JB)', 'npm dev (from JB)']), launch().compounds);
     // Removed here, it stays removed; a new one made in the IDE comes over.
@@ -101,6 +102,12 @@ exports.run = async () => {
     check('…the list with the colored icons of the types, codicons for the rest',
       item('Node: quick')?.icon === 'resources/types/node.svg' && item('FastAPI Run (from JB)')?.icon === 'resources/types/fastapi.svg'
       && item('Attach')?.icon === 'resources/types/nodeattach.svg' && item('By port')?.icon === '$(layers)' && item('Edit Configurations…')?.icon === '$(gear)', widget.items);
+    // Folders of the dialog: under their names, after the configurations outside folders.
+    const labels = widget.items.map((i) => (i.separator ? `— ${i.label}` : i.label));
+    const servers = labels.indexOf('— Servers');
+    check('…the configurations of a folder under its name', servers > labels.indexOf('Node: quick')
+      && labels.slice(servers + 1, servers + 3).join() === 'Order: server,Order: client' && labels.indexOf('— Backends') > servers, labels);
+    check('…Current File after the configurations, then Edit Configurations…', labels.slice(-3).join() === 'Current File,— ,Edit Configurations…', labels.slice(-4));
 
     // npm in the integrated terminal: the session also ends when the script does.
     n = started.length;
@@ -156,6 +163,44 @@ exports.run = async () => {
     await vscode.commands.executeCommand('jbRunWidget.stop');
     await until(() => s && ended.has(s.id), 10000);
     vscode.debug.removeBreakpoints([bp]);
+
+    // At a breakpoint the Debug window comes forward, on the tab that stopped (the Run window was put in front
+    // after the start, which shows the Debug window too).
+    const stopHere = new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(path.join(ws, 'later.js')), new vscode.Position(2, 0)));
+    vscode.debug.addBreakpoints([stopHere]);
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.debug', 'Node: later');
+    s = await until(() => sessionOf('Node: later', n));
+    await sleep(1000);
+    await vscode.commands.executeCommand('jbRunWidget.runWindow.focus');
+    await sleep(300);
+    const shownBefore = await vscode.commands.executeCommand('jbRunWidget._windowsShown');
+    const paused = await until(async () => (await windows()).find((t) => t.mode === 'debug' && t.title === 'Node: later' && t.paused && t.active), 15000);
+    await sleep(300);
+    const shownAfter = await vscode.commands.executeCommand('jbRunWidget._windowsShown');
+    check('At a breakpoint the Debug window comes forward, on the tab that stopped', !shownBefore.debug && shownAfter.debug && !!paused, { shownBefore, shownAfter, paused: !!paused });
+    await vscode.commands.executeCommand('jbRunWidget.stop');
+    await until(() => s && ended.has(s.id), 10000);
+    vscode.debug.removeBreakpoints([stopHere]);
+
+    // Pin Tab: the next start of the configuration goes to a tab of its own, the pinned one keeps its output.
+    const act = (title, message) => vscode.commands.executeCommand('jbRunWidget._windowAct', { mode: 'run', title, message });
+    await act('Node: quick', { type: 'pin', pinned: true });
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run', 'Node: quick');
+    s = await until(() => sessionOf('Node: quick', n));
+    await until(() => s && ended.has(s.id));
+    const quickTabs = await until(async () => {
+      const list = (await windows()).filter((t) => t.mode === 'run' && t.title.startsWith('Node: quick'));
+      return list.length === 2 && !list[1].running ? list : undefined;
+    }, 10000);
+    check('Pin Tab: the next start goes to a tab of its own', quickTabs && quickTabs[0].pinned && quickTabs[1].title === 'Node: quick (1)'
+      && times(quickTabs[0].text, 'quick done') === 1, (await windows()).map((t) => [t.title, t.pinned]));
+    // Close Other Tabs (from the new one): the pinned one stays.
+    await act('Node: quick (1)', { type: 'closeOthers' });
+    const runTabs = (await windows()).filter((t) => t.mode === 'run').map((t) => t.title);
+    check('…Close Other Tabs leaves it', runTabs.join() === 'Node: quick,Node: quick (1)', runTabs);
+    await act('Node: quick', { type: 'pin', pinned: false });
 
     // An attach configuration: Run debugs it.
     inspected = cp.spawn(process.execPath.includes('Code') ? 'node' : process.execPath, ['--inspect=9339', path.join(ws, 'long.js')], { stdio: 'ignore' });
@@ -213,6 +258,63 @@ exports.run = async () => {
     s = await until(() => started.slice(n)[0]);
     check('⌃⇧R uses the configuration of launch.json that runs the same file', s?.configuration.name === 'Node: quick', s?.configuration.name);
     await until(() => s && ended.has(s.id));
+
+    // Current File, as in the list of JetBrains' widget: Run and Debug run the file of the editor.
+    await vscode.commands.executeCommand('jbRunWidget._select', 'currentFile');
+    await open('tools/entry.py', 1);
+    await sleep(800);
+    let w = await vscode.commands.executeCommand('jbRunWidget._widget');
+    check('Current File in the status bar', w.selector === '$(file) Current File $(chevron-down)' && !w.run.off, w);
+    check('…the list says what it runs', w.items.find((i) => i.label === 'Current File')?.description === 'current · entry', w.items.slice(-3));
+    if (process.env.JBRW_ITEST_PYTHON) {
+      n = started.length;
+      await vscode.commands.executeCommand('jbRunWidget.debug');
+      s = await until(() => sessionOf('entry', n), 30000);
+      check('Debug with Current File debugs the file of the editor (the whole of it)', s && !s.configuration.noDebug, started.slice(n).map((x) => x.configuration.name));
+      if (s) await until(() => ended.has(s.id), 30000);
+    }
+    await open('tools/hello.js', 0);
+    await sleep(800);
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run');
+    s = await until(() => started.slice(n)[0]);
+    check('Run with Current File runs the file of the editor (launch.json\'s configuration for it)', s?.configuration.name === 'hello.js' && s.configuration.noDebug === true, s?.configuration.name);
+    await until(() => s && ended.has(s.id));
+    w = await vscode.commands.executeCommand('jbRunWidget._widget');
+    check('…Current File stays selected', w.selector === '$(file) Current File $(chevron-down)', w.selector);
+    await open('notes.md', 0);
+    await sleep(800);
+    w = await vscode.commands.executeCommand('jbRunWidget._widget');
+    check('…on a file with nothing to run, Run and Debug are off', w.run.off && w.debug.off, w);
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run');
+    await sleep(1000);
+    check('…and start nothing', started.length === n, started.slice(n).map((x) => x.configuration.name));
+    await vscode.commands.executeCommand('notifications.clearAll');
+
+    // ⌘F2 with several running: a list of them, then Stop All; with one running it stops at once.
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run', 'Node: long');
+    await vscode.commands.executeCommand('jbRunWidget.run', 'Order: server');
+    const one = await until(() => sessionOf('Node: long', n));
+    const two = await until(() => sessionOf('Order: server', n));
+    await sleep(1000);
+    void vscode.commands.executeCommand('jbRunWidget.stopChoose');
+    await sleep(1000);
+    await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+    check('⌘F2 with two running: its list stops the one picked (the first: Node: long)', (await until(() => one && ended.has(one.id), 10000)) && two && !ended.has(two.id));
+    void vscode.commands.executeCommand('jbRunWidget.stopChoose');
+    check('…with one running, ⌘F2 stops it', await until(() => two && ended.has(two.id), 10000));
+    n = started.length;
+    await vscode.commands.executeCommand('jbRunWidget.run', 'Node: long');
+    await vscode.commands.executeCommand('jbRunWidget.run', 'Order: server');
+    const three = await until(() => sessionOf('Node: long', n));
+    const four = await until(() => sessionOf('Order: server', n));
+    await sleep(1000);
+    void vscode.commands.executeCommand('jbRunWidget.stopChoose');
+    await sleep(1000);
+    void vscode.commands.executeCommand('jbRunWidget.stopChoose');
+    check('…⌘F2 again while the list is open stops all', await until(() => three && four && ended.has(three.id) && ended.has(four.id), 10000));
 
     // "▷ Run | Debug" above `if __name__ == "__main__":`.
     // (The command needs the document loaded.)
@@ -302,6 +404,13 @@ exports.run = async () => {
     await sleep(1500);
     check('Run with an unknown name starts nothing', started.length === n);
     check('nothing is left running', (await until(() => running().length === 0, 10000)), running().map((x) => x.configuration.name));
+
+    // The order of launch.json (Sort Configurations, dragging in the dialog): only the entries move.
+    const before = names();
+    const moved = [...before.filter((x) => x !== 'Broken'), 'Broken'];
+    await vscode.commands.executeCommand('jbRunWidget._reorder', ws, 'configurations', moved);
+    check('A new order of the configurations goes into launch.json', names().join() === moved.join()
+      && launch().configurations.find((c) => c.name === 'Order: server')?.presentation?.group === 'Servers', names());
 
     // The dialog: a modal editor.
     await vscode.commands.executeCommand('jbRunWidget.editConfigurations');

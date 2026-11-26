@@ -1,6 +1,6 @@
 // Reading and editing .vscode/launch.json text without losing comments or formatting.
 // Pure code (no `vscode`): tested in Node.
-import { applyEdits, type FormattingOptions, modify, parse, type ParseError } from 'jsonc-parser';
+import { applyEdits, findNodeAtLocation, type FormattingOptions, modify, type Node, parse, type ParseError, parseTree } from 'jsonc-parser';
 import type { LaunchConfig } from './shared/forms';
 
 export type Section = 'configurations' | 'compounds';
@@ -43,12 +43,15 @@ export interface Change {
   config?: LaunchConfig;
 }
 
+/** The order of the entries of a section after the changes, by their names (Sort Configurations, dragging in the dialog). */
+export type Order = Partial<Record<Section, string[]>>;
+
 /**
  * Applies changes to launch.json text. Existing entries are found by index, checked against their
  * name (the file may have changed since it was read) and edited property by property, so comments
- * inside them survive. Returns the new text.
+ * inside them survive. Then the entries are put in `order`. Returns the new text.
  */
-export function applyChanges(text: string, changes: Change[]): string {
+export function applyChanges(text: string, changes: Change[], order: Order = {}): string {
   let out = text.trim() ? text : EMPTY_LAUNCH;
   const formattingOptions = detectFormatting(out);
   const edit = (path: (string | number)[], value: unknown, isArrayInsertion = false) => {
@@ -80,7 +83,97 @@ export function applyChanges(text: string, changes: Change[]): string {
   const doomed = deletions.map((ch) => ({ section: ch.section, index: locate(out, ch) })).filter((d) => d.index >= 0);
   doomed.sort((a, b) => b.index - a.index);
   for (const d of doomed) edit([d.section, d.index], undefined);
+  for (const section of ['configurations', 'compounds'] as const) {
+    const names = order[section];
+    if (names) out = reorder(out, section, names);
+  }
   return out;
+}
+
+/**
+ * Puts the entries of a section in the order of `names`, each moved as written: with what is inside it
+ * and the comments above it. The entries `names` doesn't name stay where they are; the named ones take
+ * each other's places.
+ */
+export function reorder(text: string, section: Section, names: string[]): string {
+  const root = parseTree(text, [], { allowTrailingComma: true, disallowComments: false });
+  const array = root && findNodeAtLocation(root, [section]);
+  const elements = array?.type === 'array' ? array.children ?? [] : [];
+  if (!array || elements.length < 2) return text;
+  const rank = new Map(names.map((n, i) => [n, i] as const));
+  const nameOf = (n: Node) => {
+    const v = n.type === 'object' ? findNodeAtLocation(n, ['name'])?.value : undefined;
+    return typeof v === 'string' ? v : undefined;
+  };
+  // The places of the named entries (the first of each name), and what goes there.
+  const seen = new Set<string>();
+  const places: number[] = [];
+  elements.forEach((el, i) => {
+    const name = nameOf(el);
+    if (name !== undefined && rank.has(name) && !seen.has(name)) {
+      seen.add(name);
+      places.push(i);
+    }
+  });
+  const moved = [...places].sort((a, b) => rank.get(nameOf(elements[a])!)! - rank.get(nameOf(elements[b])!)!);
+  if (moved.every((el, k) => el === places[k])) return text;
+  // An entry's block starts on the line after the comma before it (a comment on the comma's line
+  // belongs to the entry above), so the comments and blank lines above an entry move with it.
+  const starts = elements.map((el, i) => {
+    const sep = i === 0 ? array.offset + 1 : afterComma(text, elements[i - 1].offset + elements[i - 1].length);
+    return lineAfter(text, sep, el.offset);
+  });
+  const ends = elements.map((el) => el.offset + el.length);
+  const source = elements.map((_, i) => i);
+  places.forEach((place, k) => {
+    source[place] = moved[k];
+  });
+  let out = text.slice(0, starts[0]);
+  elements.forEach((_, i) => {
+    out += text.slice(starts[source[i]], ends[source[i]]);
+    out += text.slice(ends[i], i + 1 < elements.length ? starts[i + 1] : undefined);
+  });
+  return out;
+}
+
+/** Where the trivia after an entry ends: past the comma that follows it. */
+function afterComma(text: string, pos: number): number {
+  for (let p = pos; p < text.length;) {
+    if (text.startsWith('//', p)) {
+      const nl = text.indexOf('\n', p);
+      p = nl < 0 ? text.length : nl + 1;
+    } else if (text.startsWith('/*', p)) {
+      const end = text.indexOf('*/', p + 2);
+      p = end < 0 ? text.length : end + 2;
+    } else if (text[p] === ',') {
+      return p + 1;
+    } else if (/\s/.test(text[p])) {
+      p++;
+    } else {
+      return pos;
+    }
+  }
+  return pos;
+}
+
+/** The start of the line after `from` (outside comments), if it comes before `limit`; else `from`. */
+function lineAfter(text: string, from: number, limit: number): number {
+  for (let p = from; p < limit;) {
+    if (text.startsWith('//', p)) {
+      const nl = text.indexOf('\n', p);
+      return nl < 0 || nl >= limit ? from : nl + 1;
+    }
+    if (text.startsWith('/*', p)) {
+      const end = text.indexOf('*/', p + 2);
+      if (end < 0) return from;
+      p = end + 2;
+    } else if (text[p] === '\n') {
+      return p + 1;
+    } else {
+      p++;
+    }
+  }
+  return from;
 }
 
 /** Index of the entry a change refers to: its old index if the name still matches, else by name. */

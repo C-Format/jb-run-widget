@@ -44,7 +44,11 @@ function makeWorkspace(dir) {
   write('tools/hello.js', "console.log('hello from a temporary configuration');\n");
   write('tools/entry.py', "def main():\n    print('entry')\n\n\nif __name__ == \"__main__\":\n    main()\n");
   write('long.js', "setInterval(() => {}, 1000);\nconsole.log('long started');\n");
+  // A breakpoint a while after the start (line 3).
+  write('later.js', "setInterval(() => {}, 1000);\nsetTimeout(() => {\n  console.log('stopped here');\n}, 2500);\n");
   write('quick.py', "print('python done')\n");
+  // Current File on a file with nothing to run.
+  write('notes.md', '# Notes\n');
   // Compounds started in turn: a server that opens its port after a while, and a client to start after it.
   write('order/server.js', "const net = require('net');\nconsole.log('server starting');\n"
     + "setTimeout(() => net.createServer((s) => s.end()).listen(9471, '127.0.0.1', () => console.log('server ready on 9471')), 1500);\n");
@@ -57,14 +61,16 @@ function makeWorkspace(dir) {
       // As the dialog creates them (src/shared/types.ts), with the files filled in.
       { name: 'Node: quick', type: 'node', request: 'launch', program: '${workspaceFolder}/quick.js', skipFiles },
       { name: 'Node: long', type: 'node', request: 'launch', program: '${workspaceFolder}/long.js', skipFiles },
+      { name: 'Node: later', type: 'node', request: 'launch', program: '${workspaceFolder}/later.js', skipFiles },
       { name: 'npm: quick', type: 'node', request: 'launch', runtimeExecutable: 'npm', runtimeArgs: ['run', 'quick'], console: 'integratedTerminal', skipFiles },
       { name: 'Attach', type: 'node', request: 'attach', port: 9339, skipFiles },
       // A file that isn't there: it doesn't start, it says so.
       { name: 'Broken', type: 'node', request: 'launch', program: '${workspaceFolder}/missing.js', skipFiles },
       // The interpreter as the form writes it when one is chosen: no waiting for interpreter discovery.
       { name: 'Python: quick', type: 'debugpy', request: 'launch', program: '${workspaceFolder}/quick.py', console: 'integratedTerminal', python },
-      { name: 'Order: server', type: 'node', request: 'launch', program: '${workspaceFolder}/order/server.js', skipFiles },
-      { name: 'Order: client', type: 'node', request: 'launch', program: '${workspaceFolder}/order/client.js', skipFiles },
+      // In a folder of the dialog (presentation.group): the widget lists them under it.
+      { name: 'Order: server', type: 'node', request: 'launch', program: '${workspaceFolder}/order/server.js', skipFiles, presentation: { group: 'Servers' } },
+      { name: 'Order: client', type: 'node', request: 'launch', program: '${workspaceFolder}/order/client.js', skipFiles, presentation: { group: 'Servers' } },
     ],
     // Members that wait for each other (src/shared/compound.ts), and one with a broken member.
     compounds: [
@@ -88,7 +94,7 @@ export function jetbrainsWorkspace(more) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
   <component name="RunManager">
-    <configuration name="Run" type="Python.FastAPI">
+    <configuration name="Run" type="Python.FastAPI" folderName="Backends">
       <option name="additionalOptions" value="--reload" />
       <option name="file" value="$PROJECT_DIR$/backend/app/main.py" />
       <option name="SDK_HOME" value="$PROJECT_DIR$/backend/.venv/bin/python" />

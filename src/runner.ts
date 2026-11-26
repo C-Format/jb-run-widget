@@ -21,6 +21,17 @@ const OUTPUT_TAIL = 4096;
 interface Tracked {
   session: vscode.DebugSession;
   mode: Mode;
+  /** When it started: the Stop list follows that order. */
+  at: number;
+}
+
+/** Something running, for the Stop list (⌘F2): a session, or a compound still starting its first members. */
+export interface Running {
+  name: string;
+  /** The key of its configuration, or of the compound it runs in. */
+  key: string;
+  mode: Mode;
+  session?: vscode.DebugSession;
 }
 
 /** A compound started member by member, and its members while they run. */
@@ -96,6 +107,26 @@ export class Runner implements vscode.Disposable {
     const keys = [...this.sessions].filter(([, l]) => l.length).map(([k]) => k);
     for (const ch of this.chains) if (ch.starting && !ch.cancelled && !keys.includes(ch.compound.key)) keys.push(ch.compound.key);
     return keys;
+  }
+
+  /** What runs, in the order it started: each session (an instance, a member of a compound) on its own. */
+  running(): Running[] {
+    const sessions = [...this.sessions].flatMap(([key, list]) => list.map((t) => ({ key, t })));
+    sessions.sort((a, b) => a.t.at - b.t.at);
+    const out: Running[] = sessions.map(({ key, t }) => ({ name: t.session.configuration.name ?? t.session.name, key, mode: t.mode, session: t.session }));
+    for (const ch of this.chains) {
+      if (ch.starting && !ch.cancelled && !this.sessions.get(ch.compound.key)?.length) out.push({ name: ch.compound.name, key: ch.compound.key, mode: ch.mode });
+    }
+    return out;
+  }
+
+  /** Stops one of what runs (a compound still starting: all of it). */
+  async stopRunning(r: Running): Promise<void> {
+    if (r.session) await vscode.debug.stopDebugging(r.session);
+    else {
+      const c = this.store.find(r.key);
+      if (c) await this.stop(c);
+    }
   }
 
   /** `tab`: the tab of the Run or Debug window to show it in (its Rerun). */
@@ -399,7 +430,7 @@ export class Runner implements vscode.Disposable {
     if (!key) return;
     const list = this.sessions.get(key) ?? [];
     if (list.some((t) => t.session.id === s.id)) return;
-    list.push({ session: s, mode: s.configuration.noDebug ? 'run' : 'debug' });
+    list.push({ session: s, mode: s.configuration.noDebug ? 'run' : 'debug', at: Date.now() });
     this.sessions.set(key, list);
     this.emitter.fire();
   }

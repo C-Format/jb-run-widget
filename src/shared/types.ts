@@ -786,7 +786,7 @@ const cargo: TypeDef = {
     fields: [
       {
         id: 'command', type: 'text', label: 'Command', mono: true, placeholder: 'run --package app --bin app',
-        hint: 'run, test or bench with Cargo options; program arguments after `--`',
+        hint: 'run, test or bench with Cargo options, then the program\'s arguments after `--`, as in `run --bin app -- serve --port 80`',
       },
       { id: 'cwd', type: 'folder', label: 'Working directory', placeholder: (_v, ctx) => ctx.folder },
       { id: 'env', type: 'table', label: 'Environment variables' },
@@ -813,8 +813,14 @@ const cargo: TypeDef = {
     const flags: string[] = [];
     const positional: string[] = [];
     for (let i = 1; i < head.length; i++) {
-      if (!head[i].startsWith('-')) positional.push(head[i]);
-      else {
+      if (!head[i].startsWith('-')) {
+        // `cargo run --bin app serve --port 80`: as cargo takes it, the first argument and all after it are the program's.
+        if (sub === 'run') {
+          program = [...head.slice(i), ...program];
+          break;
+        }
+        positional.push(head[i]);
+      } else {
         flags.push(head[i]);
         if (CARGO_VALUE_FLAGS.has(head[i]) && i + 1 < head.length) flags.push(head[++i]);
       }

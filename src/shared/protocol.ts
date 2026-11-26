@@ -102,6 +102,8 @@ export type FromDialog =
   | {
     type: 'save';
     changes: SaveChange[];
+    /** Sections whose entries were moved (Sort Configurations, dragging): their names in the new order. */
+    order: { folderPath: string; section: Section; names: string[] }[];
     allowMultiple: Record<string, boolean>;
     selectedId?: string;
     /** Close the dialog after saving (OK, Run, Debug). */

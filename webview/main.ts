@@ -4,7 +4,7 @@ import '@vscode/codicons/dist/codicon.css';
 import './style.css';
 import { compoundMembers, portNumber, type Wait, writeCompound } from '../src/shared/compound';
 import { type Candidate, signature } from '../src/shared/detect';
-import { type EnvRow, joinArgs, type LaunchConfig, splitArgs, uniqueName } from '../src/shared/forms';
+import { type EnvRow, groupName, joinArgs, type LaunchConfig, splitArgs, uniqueName, withGroup } from '../src/shared/forms';
 import type { DebuggerInfo, DetectedFolder, DialogState, FromDialog, Interpreter, PropSchema, SaveChange, Section, ToDialog } from '../src/shared/protocol';
 import { canRun, type Ctx, type Field, type Kind, kindOf, MENU, typeDef, type TypeDef, type Values } from '../src/shared/types';
 import { kindIconHtml } from './icons';
@@ -30,10 +30,35 @@ interface Item {
   deleted: boolean;
 }
 
+/** A folder of the tree, as JetBrains has them under a type: `presentation.group` of its configurations. */
+interface FolderRef {
+  /** The key of its type (typeOf). */
+  type: string;
+  /** '' for the type's own configurations, outside any folder. */
+  name: string;
+}
+
 let state: DialogState | null = null;
 let lastConfigs = '';
+/** The configurations; their order is that of launch.json (moving them in the tree moves them here). */
 let items: Item[] = [];
+/** The configuration whose form is shown. */
 let selectedId: string | undefined;
+/** The configurations selected with it (⌘-click, ⇧-click): moved into a folder, dragged or removed together. */
+let selectedIds = new Set<string>();
+/** Where ⇧-click selects from. */
+let anchorId: string | undefined;
+/** A folder selected instead of configurations: its name is edited on the right. */
+let selectedFolder: FolderRef | undefined;
+/**
+ * The folders of each type in the order the tree shows them. A folder made empty, or made and not
+ * filled yet, stays until the dialog closes (it isn't saved: a folder is its configurations' group).
+ */
+const folderLists = new Map<string, string[]>();
+/** The configurations of the folder being renamed, as they were when it was selected. */
+let folderMembers: string[] = [];
+/** What is wrong with the name typed for the selected folder (it isn't applied then). */
+let folderError = '';
 let newSeq = 0;
 let jsonMode = false;
 let jsonError = '';
@@ -70,6 +95,8 @@ const icon = (name: string, cls = '') => `<span class="codicon codicon-${name} $
 const selected = () => items.find((i) => i.id === selectedId && !i.deleted);
 const live = () => items.filter((i) => !i.deleted);
 const dirty = (i: Item) => i.isNew || i.deleted || JSON.stringify(i.config) !== i.original || i.allowMultiple !== i.origAllowMultiple;
+/** Unsaved edits: changed configurations, or ones moved (launch.json's order changes). */
+const anyDirty = () => items.some(dirty) || movedSections().length > 0;
 /** Hint text: `code` in backticks. */
 const hintHtml = (s: string) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 const fieldsOf = (def: TypeDef) => def.sections.flatMap((s) => s.fields);
@@ -78,7 +105,8 @@ function debuggerOf(type: unknown): DebuggerInfo | undefined {
   return state?.debuggers.find((d) => d.type === type);
 }
 
-function groupOf(i: Item): { key: string; label: string; order: number } {
+/** The node of the tree a configuration is under: its type (by language, as the "+" list), Compound, or its debugger. */
+function typeOf(i: Pick<Item, 'kind' | 'config'>): { key: string; label: string; order: number } {
   const def = typeDef(i.kind);
   if (def) return { key: def.kind, label: def.label, order: MENU.indexOf(def) };
   if (i.kind === 'compound') return { key: 'compound', label: 'Compound', order: 1000 };
@@ -107,6 +135,12 @@ function ctxFor(i: Item, forRead = false): Ctx {
 
 // ---------------------------------------------------------------- layout
 
+/** JetBrains' Sort Configurations: an arrow down, then a and z. */
+const SORT_ICON = '<svg class="svg-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M5.5 2.5v11M2.5 10.5l3 3 3-3"/>'
+  + '<path d="M10.2 3.3c.3-.6.9-.9 1.7-.9 1 0 1.6.6 1.6 1.5V7M13.5 4.9h-1.6c-1.1 0-1.9.5-1.9 1.2 0 .7.6 1.1 1.3 1.1 1 0 1.7-.6 2.2-1.4"/>'
+  + '<path d="M10.5 9.5h3l-3 4h3"/></svg>';
+
 document.getElementById('app')!.innerHTML = `
 <div class="dlg">
   <div class="body">
@@ -115,6 +149,8 @@ document.getElementById('app')!.innerHTML = `
         <button class="tb" id="addBtn" title="Add New Configuration">${icon('add')}</button>
         <button class="tb" id="removeBtn" title="Remove Configuration (⌫)">${icon('remove')}</button>
         <button class="tb" id="copyBtn" title="Copy Configuration (⌘D)">${icon('copy')}</button>
+        <button class="tb" id="folderBtn" title="Create New Folder">${icon('new-folder')}</button>
+        <button class="tb" id="sortBtn" title="Sort Configurations">${SORT_ICON}</button>
         <span class="tb-sep"></span>
         <button class="tb" id="findBtn" title="Find Configurations in the Project">${icon('wand')}</button>
       </div>
@@ -146,69 +182,371 @@ const pane = $('pane');
 
 // ---------------------------------------------------------------- tree
 
-function renderTree(): void {
-  const groups = new Map<string, { label: string; order: number; items: Item[] }>();
-  for (const i of live()) {
-    const g = groupOf(i);
-    const entry = groups.get(g.key) ?? { label: g.label, order: g.order, items: [] };
-    entry.items.push(i);
-    groups.set(g.key, entry);
-  }
-  const multiRoot = (state?.folders.length ?? 0) > 1;
-  const sorted = [...groups].sort((a, b) => a[1].order - b[1].order || a[1].label.localeCompare(b[1].label));
-  let html = '';
-  for (const [key, g] of sorted) {
-    const open = !collapsed.has(key);
-    const first = g.items[0];
-    html += `<div class="row group" data-group="${esc(key)}">${icon(open ? 'chevron-down' : 'chevron-right', 'twisty')}`
-      + `${kindIconHtml(first.kind, String(first.config.type))}<span class="name">${esc(g.label)}</span></div>`;
-    if (!open) continue;
-    for (const i of g.items) {
-      const cls = ['row', 'item', i.id === selectedId && paneMode === 'form' ? 'selected' : '', dirty(i) ? 'dirty' : '', i.running ? 'running' : ''].join(' ');
-      html += `<div class="${cls}" data-id="${esc(i.id)}">${kindIconHtml(i.kind, String(i.config.type))}`
-        + `<span class="name">${esc(i.config.name || 'Unnamed')}</span>`
-        + `${multiRoot ? `<span class="hint">${esc(i.folderName)}</span>` : ''}${i.readOnly ? icon('lock', 'hint') : ''}</div>`;
-    }
-  }
-  tree.innerHTML = html || '<div class="empty">No configurations.<br>Click + to add one.</div>';
-  tree.querySelector('.row.selected')?.scrollIntoView({ block: 'nearest' });
+interface TypeNode {
+  key: string;
+  label: string;
+  order: number;
+  first: Item;
+  folders: { name: string; items: Item[] }[];
+  /** Its configurations outside folders. */
+  loose: Item[];
 }
 
-function select(id: string | undefined): void {
+const sameFolder = (a: FolderRef | undefined, b: FolderRef | undefined) => !!a && !!b && a.type === b.type && a.name === b.name;
+/** The key of a folder in the set of collapsed nodes (never in HTML: attributes can't carry the NUL). */
+const folderKey = (f: FolderRef) => `f:${f.type}\u0000${f.name}`;
+const inFolder = (i: Item, f: FolderRef) => typeOf(i).key === f.type && groupName(i.config) === f.name;
+/** The configurations of a folder (or of a type outside folders, name ''), in launch.json order. */
+const membersOf = (f: FolderRef) => live().filter((i) => inFolder(i, f));
+
+/** The folders of a type as the tree shows them: those kept here, then any other its configurations name. */
+function foldersOf(type: string, list = live()): string[] {
+  const names = [...(folderLists.get(type) ?? [])];
+  for (const i of list) {
+    const g = groupName(i.config);
+    if (g && !names.includes(g) && typeOf(i).key === type) names.push(g);
+  }
+  return names;
+}
+
+/** Types, their folders first (as JetBrains has them), then their other configurations. */
+function buildTree(): TypeNode[] {
+  const all = live();
+  const types = new Map<string, TypeNode>();
+  for (const i of all) {
+    const t = typeOf(i);
+    let node = types.get(t.key);
+    if (!node) {
+      node = { ...t, first: i, folders: [], loose: [] };
+      types.set(t.key, node);
+    }
+    if (!groupName(i.config)) node.loose.push(i);
+  }
+  for (const node of types.values()) {
+    node.folders = foldersOf(node.key, all).map((name) => ({ name, items: all.filter((i) => inFolder(i, { type: node.key, name })) }));
+  }
+  return [...types.values()].sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+}
+
+/** The configurations in the order of the tree (folded ones too). */
+const treeOrder = () => buildTree().flatMap((t) => [...t.folders.flatMap((f) => f.items), ...t.loose]);
+
+function renderTree(): void {
+  const multiRoot = (state?.folders.length ?? 0) > 1;
+  const showSelection = paneMode === 'form';
+  const itemRow = (i: Item, level: number) => {
+    const cls = ['row', 'item', showSelection && selectedIds.has(i.id) ? 'selected' : '', dirty(i) ? 'dirty' : '', i.running ? 'running' : ''].join(' ');
+    return `<div class="${cls}" data-id="${esc(i.id)}" style="--level:${level}"${i.readOnly ? '' : ' draggable="true"'}>`
+      + `<span class="twisty"></span>${kindIconHtml(i.kind, String(i.config.type))}<span class="name">${esc(i.config.name || 'Unnamed')}</span>`
+      + `${multiRoot ? `<span class="hint">${esc(i.folderName)}</span>` : ''}${i.readOnly ? icon('lock', 'hint') : ''}</div>`;
+  };
+  let html = '';
+  for (const t of buildTree()) {
+    const open = !collapsed.has(t.key);
+    html += `<div class="row group" data-group="${esc(t.key)}" style="--level:0">${icon(open ? 'chevron-down' : 'chevron-right', 'twisty')}`
+      + `${kindIconHtml(t.first.kind, String(t.first.config.type))}<span class="name">${esc(t.label)}</span></div>`;
+    if (!open) continue;
+    for (const f of t.folders) {
+      const ref = { type: t.key, name: f.name };
+      const fOpen = !collapsed.has(folderKey(ref));
+      const cls = ['row', 'folder', showSelection && sameFolder(selectedFolder, ref) ? 'selected' : '', f.items.some(dirty) ? 'dirty' : ''].join(' ');
+      html += `<div class="${cls}" data-type="${esc(t.key)}" data-folder="${esc(f.name)}" style="--level:1">`
+        + `${f.items.length ? icon(fOpen ? 'chevron-down' : 'chevron-right', 'twisty') : '<span class="twisty"></span>'}`
+        + `${icon('folder', 'ticon')}<span class="name">${esc(f.name)}</span></div>`;
+      if (fOpen) html += f.items.map((i) => itemRow(i, 2)).join('');
+    }
+    html += t.loose.map((i) => itemRow(i, 1)).join('');
+  }
+  tree.innerHTML = html || '<div class="empty">No configurations.<br>Click + to add one.</div>';
+  currentRow()?.scrollIntoView({ block: 'nearest' });
+}
+
+/** The row of the configuration whose form is shown, or of the selected folder. */
+function currentRow(): HTMLElement | undefined {
+  return [...tree.querySelectorAll<HTMLElement>('.row.item, .row.folder')].find((r) => isCurrent(r));
+}
+
+function isCurrent(row: HTMLElement): boolean {
+  if (row.dataset.id) return !selectedFolder && row.dataset.id === selectedId;
+  return sameFolder(selectedFolder, rowFolder(row));
+}
+
+const rowFolder = (row: HTMLElement): FolderRef | undefined => (row.dataset.folder !== undefined ? { type: row.dataset.type!, name: row.dataset.folder } : undefined);
+
+/** Shows the form of a configuration; `ids`: the configurations selected with it. */
+function select(id: string | undefined, ids?: Iterable<string>): void {
   if (jsonMode && jsonError) return; // fix the JSON first
   selectedId = id;
+  selectedIds = new Set(ids ?? (id ? [id] : []));
+  selectedFolder = undefined;
+  folderError = '';
   jsonMode = false;
   paneMode = 'form';
   renderTree();
   renderPane();
 }
 
-tree.addEventListener('click', (e) => {
-  const row = (e.target as HTMLElement).closest<HTMLElement>('.row');
-  if (!row) return;
-  if (row.dataset.group) {
-    const key = row.dataset.group;
-    if (collapsed.has(key)) collapsed.delete(key);
-    else collapsed.add(key);
-    vscode.setState({ collapsed: [...collapsed] });
+/** Selects a folder: its name on the right; `rename` puts the caret there (a new folder). */
+function selectFolder(f: FolderRef, rename = false): void {
+  if (jsonMode && jsonError) return;
+  if (!sameFolder(selectedFolder, f) || paneMode !== 'form') {
+    selectedFolder = f;
+    selectedId = undefined;
+    selectedIds = new Set();
+    folderMembers = membersOf(f).map((i) => i.id);
+    folderError = '';
+    jsonMode = false;
+    paneMode = 'form';
     renderTree();
+    renderPane();
+  }
+  if (rename) {
+    const input = $('folderName') as HTMLInputElement | null;
+    input?.focus();
+    input?.select();
+  }
+}
+
+/** ⌘-click: adds a configuration to the selection, or takes it out. */
+function toggleSelected(id: string): void {
+  anchorId = id;
+  if (selectedFolder || !selectedId) return select(id);
+  const ids = new Set(selectedIds);
+  if (ids.has(id) && ids.size > 1) {
+    ids.delete(id);
+    select(id === selectedId ? [...ids].pop() : selectedId, ids);
+  } else {
+    ids.add(id);
+    select(id, ids);
+  }
+}
+
+/** ⇧-click: the configurations from the last one clicked to this one, as the tree shows them. */
+function selectRange(id: string): void {
+  const rows = [...tree.querySelectorAll<HTMLElement>('.row.item')].map((r) => r.dataset.id!);
+  const a = rows.indexOf(anchorId ?? selectedId ?? '');
+  const b = rows.indexOf(id);
+  if (a < 0 || b < 0) return select(id);
+  select(id, rows.slice(Math.min(a, b), Math.max(a, b) + 1));
+}
+
+function toggle(key: string): void {
+  if (collapsed.has(key)) collapsed.delete(key);
+  else collapsed.add(key);
+  vscode.setState({ collapsed: [...collapsed] });
+  renderTree();
+}
+
+tree.addEventListener('click', (e) => {
+  const target = e.target as HTMLElement;
+  const row = target.closest<HTMLElement>('.row');
+  if (!row) return;
+  const folder = rowFolder(row);
+  if (row.dataset.group) {
+    toggle(row.dataset.group);
+  } else if (folder) {
+    if (target.closest('.twisty')) toggle(folderKey(folder));
+    else selectFolder(folder);
   } else if (row.dataset.id) {
-    select(row.dataset.id);
+    if (e.metaKey || e.ctrlKey) toggleSelected(row.dataset.id);
+    else if (e.shiftKey) selectRange(row.dataset.id);
+    else {
+      anchorId = row.dataset.id;
+      select(row.dataset.id);
+    }
   }
 });
 
-tree.addEventListener('keydown', (e) => {
-  const visible = [...tree.querySelectorAll<HTMLElement>('.row.item')].map((r) => r.dataset.id!);
-  const at = visible.indexOf(selectedId ?? '');
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault();
-    const next = visible[Math.max(0, Math.min(visible.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))];
-    if (next) select(next);
-  } else if (e.key === 'Delete' || e.key === 'Backspace') {
-    e.preventDefault();
-    removeSelected();
-  }
+// A double click opens or closes a folder, as in JetBrains' tree.
+tree.addEventListener('dblclick', (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>('.row.folder');
+  const folder = row && rowFolder(row);
+  if (folder && !(e.target as HTMLElement).closest('.twisty')) toggle(folderKey(folder));
 });
+
+tree.addEventListener('keydown', (e) => {
+  const rows = [...tree.querySelectorAll<HTMLElement>('.row.item, .row.folder')];
+  const at = rows.findIndex(isCurrent);
+  const activate = (row: HTMLElement | undefined) => {
+    const folder = row && rowFolder(row);
+    if (folder) selectFolder(folder);
+    else if (row?.dataset.id) {
+      anchorId = row.dataset.id;
+      select(row.dataset.id);
+    }
+  };
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    activate(rows[Math.max(0, Math.min(rows.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))]);
+  } else if (e.key === 'ArrowLeft') {
+    // A folder closes; from a configuration in a folder, to the folder.
+    const i = selected();
+    if (selectedFolder && !collapsed.has(folderKey(selectedFolder)) && membersOf(selectedFolder).length) toggle(folderKey(selectedFolder));
+    else if (!selectedFolder && i && groupName(i.config)) selectFolder({ type: typeOf(i).key, name: groupName(i.config) });
+  } else if (e.key === 'ArrowRight') {
+    if (selectedFolder && collapsed.has(folderKey(selectedFolder))) toggle(folderKey(selectedFolder));
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    removeSelected();
+  } else return;
+  e.preventDefault();
+});
+
+// ---- dragging configurations into folders, out of them, and between others (their order in launch.json)
+
+/** What is dragged: the selected configurations if one of them was picked up, else that one. */
+let dragIds: string[] = [];
+
+type Drop = { into: FolderRef } | { before: Item } | { after: Item };
+
+tree.addEventListener('dragstart', (e) => {
+  const id = (e.target as HTMLElement).closest<HTMLElement>('.row.item')?.dataset.id;
+  const item = items.find((i) => i.id === id);
+  if (!id || !item || item.readOnly || !e.dataTransfer) {
+    e.preventDefault();
+    return;
+  }
+  dragIds = selectedIds.has(id) ? treeOrder().filter((i) => selectedIds.has(i.id) && !i.readOnly).map((i) => i.id) : [id];
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', String(item.config.name ?? ''));
+});
+
+/** Where the dragged configurations would go: only within their type, as in JetBrains. */
+function dropAt(e: DragEvent): { row: HTMLElement; drop: Drop } | undefined {
+  const dragged = items.filter((i) => dragIds.includes(i.id));
+  const type = dragged[0] && typeOf(dragged[0]).key;
+  if (!type || dragged.some((i) => typeOf(i).key !== type)) return undefined;
+  const row = (e.target as HTMLElement).closest<HTMLElement>('.row');
+  if (!row) return undefined;
+  const folder = rowFolder(row);
+  // Onto its type: out of the folder; onto a folder: into it.
+  if (row.dataset.group !== undefined) return row.dataset.group === type ? { row, drop: { into: { type, name: '' } } } : undefined;
+  if (folder) return folder.type === type ? { row, drop: { into: folder } } : undefined;
+  const target = items.find((i) => i.id === row.dataset.id);
+  if (!target || target.readOnly || typeOf(target).key !== type || dragIds.includes(target.id)) return undefined;
+  const r = row.getBoundingClientRect();
+  return { row, drop: e.clientY > r.top + r.height / 2 ? { after: target } : { before: target } };
+}
+
+function clearDropMarks(): void {
+  tree.querySelectorAll('.drop-into, .drop-before, .drop-after').forEach((r) => r.classList.remove('drop-into', 'drop-before', 'drop-after'));
+}
+
+tree.addEventListener('dragover', (e) => {
+  const at = dragIds.length ? dropAt(e) : undefined;
+  clearDropMarks();
+  if (!at || !e.dataTransfer) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  at.row.classList.add('into' in at.drop ? 'drop-into' : 'before' in at.drop ? 'drop-before' : 'drop-after');
+});
+
+tree.addEventListener('dragleave', (e) => {
+  if (!tree.contains(e.relatedTarget as Node | null)) clearDropMarks();
+});
+
+tree.addEventListener('drop', (e) => {
+  const at = dragIds.length ? dropAt(e) : undefined;
+  clearDropMarks();
+  if (!at) return;
+  e.preventDefault();
+  moveTo(items.filter((i) => dragIds.includes(i.id)), at.drop);
+  dragIds = [];
+});
+
+tree.addEventListener('dragend', () => {
+  dragIds = [];
+  clearDropMarks();
+});
+
+/** Configurations into a folder (out of folders: name ''), or next to another one: then launch.json gets them there too. */
+function moveTo(moving: Item[], drop: Drop): void {
+  const dragged = treeOrder().filter((i) => moving.includes(i));
+  const target = 'before' in drop ? drop.before : 'after' in drop ? drop.after : undefined;
+  const group = 'into' in drop ? drop.into.name : groupName(target!.config);
+  for (const i of dragged) if (groupName(i.config) !== group) i.config = withGroup(i.config, group);
+  if (target) {
+    items = items.filter((i) => !dragged.includes(i));
+    items.splice(items.indexOf(target) + ('after' in drop ? 1 : 0), 0, ...dragged);
+  }
+  if ('into' in drop && drop.into.name) collapsed.delete(folderKey(drop.into));
+  renderTree();
+  if (jsonMode && !jsonError) renderPane();
+  updateButtons();
+}
+
+// ---- 📁 and ↓a
+
+/** The configurations selected, as the tree shows them. */
+const selectedItems = () => treeOrder().filter((i) => selectedIds.has(i.id));
+
+/** Where 📁 makes a folder: the type of the selected folder, or of the selected configurations (all of one type). */
+function newFolderType(): string | undefined {
+  if (selectedFolder) return selectedFolder.type;
+  const sel = selectedItems();
+  const type = sel[0] && typeOf(sel[0]).key;
+  return type && sel.every((i) => !i.readOnly && typeOf(i).key === type) ? type : undefined;
+}
+
+/** Create New Folder, or Move Into New Folder with configurations selected, as in JetBrains: "New Folder", its name ready to type. */
+function createFolder(): void {
+  const type = newFolderType();
+  if (!type) return;
+  const list = foldersOf(type);
+  const name = uniqueName('New Folder', list);
+  folderLists.set(type, [...list, name]);
+  if (!selectedFolder) for (const i of selectedItems()) i.config = withGroup(i.config, name);
+  collapsed.delete(type);
+  selectFolder({ type, name }, true);
+  updateButtons();
+}
+
+/** Renames the selected folder as its name is typed; a name that is empty or another folder's isn't applied. */
+function renameFolder(name: string): void {
+  const f = selectedFolder;
+  if (!f) return;
+  const others = foldersOf(f.type).filter((n) => n !== f.name);
+  folderError = !name.trim() ? "Folder name shouldn't be empty" : others.includes(name) ? `There is another folder named '${name}'` : '';
+  if (!folderError && name !== f.name) {
+    folderLists.set(f.type, foldersOf(f.type).map((n) => (n === f.name ? name : n)));
+    for (const i of items) if (folderMembers.includes(i.id) && !i.deleted) i.config = withGroup(i.config, name);
+    const renamed = { type: f.type, name };
+    if (collapsed.delete(folderKey(f))) collapsed.add(folderKey(renamed));
+    selectedFolder = renamed;
+    renderTree();
+  }
+  showProblem();
+}
+
+/** − on a folder: its configurations go up to their type, as in JetBrains. */
+function removeFolder(f: FolderRef): void {
+  const members = membersOf(f).filter((i) => !i.readOnly);
+  for (const i of members) i.config = withGroup(i.config, '');
+  folderLists.set(f.type, foldersOf(f.type).filter((n) => n !== f.name));
+  selectedFolder = undefined;
+  select(members[0]?.id);
+}
+
+/** What ↓a sorts: the selected folder, or the folder (or type) of the selected configuration. */
+function sortTarget(): FolderRef | undefined {
+  if (selectedFolder) return selectedFolder;
+  const i = selected();
+  return i ? { type: typeOf(i).key, name: groupName(i.config) } : undefined;
+}
+
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+/** Sort Configurations: by name, in their places in launch.json (the folders stay where they are). */
+function sortConfigurations(): void {
+  const t = sortTarget();
+  if (!t) return;
+  const members = membersOf(t).filter((i) => !i.readOnly);
+  const sorted = [...members].sort((a, b) => byName.compare(String(a.config.name ?? ''), String(b.config.name ?? '')));
+  const places = members.map((m) => items.indexOf(m));
+  places.forEach((place, k) => {
+    items[place] = sorted[k];
+  });
+  renderTree();
+  updateButtons();
+}
 
 // ---------------------------------------------------------------- form building blocks
 
@@ -277,6 +615,12 @@ function renderPane(): void {
     updateButtons();
     return;
   }
+  if (selectedFolder) {
+    pane.innerHTML = folderPane(selectedFolder);
+    updateButtons();
+    showProblem();
+    return;
+  }
   const i = selected();
   if (!i) {
     pane.innerHTML = live().length
@@ -321,6 +665,18 @@ function renderPane(): void {
   updateButtons();
   showProblem();
   requestValidation();
+}
+
+/** A folder: its name, as in JetBrains. */
+function folderPane(f: FolderRef): string {
+  const label = buildTree().find((t) => t.key === f.type)?.label ?? 'configurations';
+  const count = membersOf(f).length;
+  return `<div class="pane-head"><label class="lbl" for="folderName">Folder name:</label>`
+    + `<input class="inp name" id="folderName" value="${esc(f.name)}" spellcheck="false"></div>`
+    + '<div class="folder-info">'
+    + `<p>${count ? `${count} ${label} configuration${count === 1 ? '' : 's'}. ` : ''}Drag ${esc(label)} configurations into the folder, or out of it.</p>`
+    + '<p class="muted">The Run widget lists them under its name. In launch.json the folder is <code>presentation.group</code>, which VS Code groups its own list by too.</p>'
+    + "<p class=\"muted\">Note: empty folders aren't saved.</p></div>";
 }
 
 /** Re-renders the form and puts the focus back where it was (a radio button, a select…). */
@@ -880,7 +1236,7 @@ function requestValidation(): void {
 
 function showProblem(): void {
   const i = paneMode === 'form' ? selected() : undefined;
-  const p = i ? problems.get(i.id) : undefined;
+  const p = selectedFolder && paneMode === 'form' ? { error: folderError || undefined } : i ? problems.get(i.id) : undefined;
   const el = $('problem');
   const text = p?.error ? `Error: ${p.error}` : p?.warning ? `Warning: ${p.warning}` : '';
   el.hidden = !text;
@@ -891,6 +1247,11 @@ function showProblem(): void {
 
 pane.addEventListener('input', (e) => {
   if (detectEvent(e)) return;
+  if ((e.target as HTMLElement).id === 'folderName') {
+    renameFolder((e.target as HTMLInputElement).value);
+    updateButtons();
+    return;
+  }
   const i = selected();
   if (!i || i.readOnly) return;
   const el = e.target as HTMLElement;
@@ -900,11 +1261,14 @@ pane.addEventListener('input', (e) => {
     try {
       const parsed = JSON.parse((el as HTMLTextAreaElement).value);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('A configuration is a JSON object');
+      const moved = groupName(parsed) !== groupName(i.config);
       i.config = parsed;
       jsonError = '';
       formCache.delete(i.id);
       memberRows.delete(i.id);
       ($('f-name') as HTMLInputElement).value = String(parsed.name ?? '');
+      // Another presentation.group: it is in another folder now.
+      if (moved) renderTree();
     } catch (err) {
       jsonError = (err as Error).message;
     }
@@ -1058,6 +1422,13 @@ pane.addEventListener('keydown', (e) => {
   openCombo(i, input.id.replace(/^f-/, ''));
 });
 
+// Enter in a folder's name: back to the tree, as in JetBrains.
+pane.addEventListener('keydown', (e) => {
+  if ((e.target as HTMLElement).id !== 'folderName' || e.key !== 'Enter' || e.metaKey || e.ctrlKey) return;
+  e.preventDefault();
+  tree.focus();
+});
+
 pane.addEventListener('scroll', closeCombo);
 
 pane.addEventListener('click', (e) => {
@@ -1156,7 +1527,7 @@ pane.addEventListener('click', (e) => {
 // ---------------------------------------------------------------- add / remove / copy
 
 function folderForNew(): { path: string; name: string } | undefined {
-  const i = selected();
+  const i = selected() ?? (selectedFolder ? membersOf(selectedFolder)[0] : undefined);
   if (i && !i.readOnly) return { path: i.folderPath, name: i.folderName };
   return state?.folders[0];
 }
@@ -1171,14 +1542,24 @@ function newItem(section: Section, config: LaunchConfig, folder: { path: string;
     allowMultiple: false, origAllowMultiple: false, running: false, isNew: true, deleted: false,
   };
   items.push(item);
-  collapsed.delete(groupOf(item).key);
+  collapsed.delete(typeOf(item).key);
+  const group = groupName(config);
+  if (group) collapsed.delete(folderKey({ type: typeOf(item).key, name: group }));
   return item;
 }
 
-function addItem(section: Section, config: LaunchConfig, folder = folderForNew()): void {
-  if (!folder) return;
-  select(newItem(section, config, folder).id);
+/**
+ * A new configuration, selected with its name ready to type. It goes into the folder at hand when it
+ * is of its type, as JetBrains does: the selected folder, or that of the selected configuration.
+ */
+function addItem(section: Section, config: LaunchConfig, folder = folderForNew()): Item | undefined {
+  if (!folder) return undefined;
+  const at = selectedFolder ?? (selected() ? { type: typeOf(selected()!).key, name: groupName(selected()!.config) } : undefined);
+  if (at?.name && typeOf({ kind: kindOf(config, section), config }).key === at.type) config = withGroup(config, at.name);
+  const item = newItem(section, config, folder);
+  select(item.id);
   ($('f-name') as HTMLInputElement | null)?.select();
+  return item;
 }
 
 // ---- what was found in the project (src/shared/detect.ts)
@@ -1444,32 +1825,66 @@ document.addEventListener('mousedown', (e) => {
   if (!$('memberMenu').hidden && !$('memberMenu').contains(target) && !target.closest('#mAdd')) closeMemberMenu();
 });
 
+/** − : the selected configurations, or the selected folder (its configurations stay, out of it). */
 function removeSelected(): void {
-  const i = selected();
-  if (!i || i.readOnly) return;
+  if (selectedFolder) return removeFolder(selectedFolder);
+  const doomed = selectedItems().filter((i) => !i.readOnly);
+  if (!doomed.length) return;
   const visible = [...tree.querySelectorAll<HTMLElement>('.row.item')].map((r) => r.dataset.id!);
-  const at = visible.indexOf(i.id);
-  i.deleted = true;
+  const gone = new Set(doomed.map((i) => i.id));
+  const last = Math.max(...doomed.map((i) => visible.indexOf(i.id)));
+  const next = visible.slice(last + 1).find((id) => !gone.has(id)) ?? visible.slice(0, last).reverse().find((id) => !gone.has(id));
+  for (const i of doomed) i.deleted = true;
   jsonMode = false;
   jsonError = '';
-  select(visible[at + 1] ?? visible[at - 1]);
+  select(next);
 }
 
+/** ⧉: a copy right after it (in launch.json too), in the same folder. */
 function copySelected(): void {
   const i = selected();
   if (!i) return;
-  addItem(i.section, JSON.parse(JSON.stringify(i.config)));
+  const copy = addItem(i.section, JSON.parse(JSON.stringify(i.config)));
+  if (!copy || copy.folderPath !== i.folderPath) return;
+  items = items.filter((x) => x !== copy);
+  items.splice(items.indexOf(i) + 1, 0, copy);
+  renderTree();
+  updateButtons();
 }
 
 $('addBtn').addEventListener('click', () => ($('addMenu').hidden ? showAddMenu() : closeMenu()));
 $('removeBtn').addEventListener('click', removeSelected);
 $('copyBtn').addEventListener('click', copySelected);
+$('folderBtn').addEventListener('click', createFolder);
+$('sortBtn').addEventListener('click', sortConfigurations);
 $('findBtn').addEventListener('click', startDetect);
 
 // ---------------------------------------------------------------- saving
 
+/**
+ * The sections whose configurations were moved (sorted, dragged, a copy next to its original): their names
+ * in the new order. Unmoved, launch.json has them as they were loaded, then the new ones.
+ */
+function movedSections(): { folderPath: string; section: Section; names: string[] }[] {
+  const sections = new Map<string, Item[]>();
+  for (const i of items) {
+    if (i.deleted || i.readOnly) continue;
+    const key = `${i.folderPath}\u0000${i.section}`;
+    sections.set(key, [...(sections.get(key) ?? []), i]);
+  }
+  const seq = (i: Item) => Number(i.id.slice(1));
+  const out: { folderPath: string; section: Section; names: string[] }[] = [];
+  for (const list of sections.values()) {
+    const natural = [...list.filter((i) => !i.isNew).sort((a, b) => (a.index ?? 0) - (b.index ?? 0)), ...list.filter((i) => i.isNew).sort((a, b) => seq(a) - seq(b))];
+    if (natural.every((i, k) => i === list[k])) continue;
+    out.push({ folderPath: list[0].folderPath, section: list[0].section, names: list.map((i) => String(i.config.name ?? '').trim()) });
+  }
+  return out;
+}
+
 function validate(): string | null {
   if (jsonMode && jsonError) return `Fix the JSON: ${jsonError}`;
+  if (selectedFolder && folderError) return folderError;
   const seen = new Map<string, Item>();
   for (const i of live()) {
     const name = String(i.config.name ?? '').trim();
@@ -1513,7 +1928,7 @@ function save(close: boolean, run?: 'run' | 'debug'): void {
     return;
   }
   setMessage('Saving…');
-  post({ type: 'save', changes, allowMultiple, selectedId: sel ? selectionKey(sel) : undefined, close, run });
+  post({ type: 'save', changes, order: movedSections(), allowMultiple, selectedId: sel ? selectionKey(sel) : undefined, close, run });
 }
 
 function setMessage(text: string, error = false): void {
@@ -1523,17 +1938,24 @@ function setMessage(text: string, error = false): void {
 }
 
 function updateButtons(): void {
-  const any = items.some(dirty);
-  ($('applyBtn') as HTMLButtonElement).disabled = !any;
+  ($('applyBtn') as HTMLButtonElement).disabled = !anyDirty();
   // The found list on the right: nothing selected to run, copy or remove.
-  const i = paneMode === 'detect' ? undefined : selected();
+  const form = paneMode !== 'detect';
+  const i = form ? selected() : undefined;
   // An error in it (a missing file…) keeps it from running; it can still be saved, as in JetBrains.
   const runnable = !!i && (i.kind === 'compound' || !!debuggerOf(i.config.type)) && !problems.get(i.id)?.error;
   // Attach configurations are debugged only, as in JetBrains.
   ($('runBtn') as HTMLButtonElement).disabled = !runnable || !canRun(i!.config, i!.section);
   ($('debugBtn') as HTMLButtonElement).disabled = !runnable;
-  ($('removeBtn') as HTMLButtonElement).disabled = !i || i.readOnly;
+  const removable = form && (!!selectedFolder || selectedItems().some((x) => !x.readOnly));
+  ($('removeBtn') as HTMLButtonElement).disabled = !removable;
+  $('removeBtn').title = selectedFolder ? 'Remove Folder (its configurations stay) (⌫)' : selectedIds.size > 1 ? 'Remove Configurations (⌫)' : 'Remove Configuration (⌫)';
   ($('copyBtn') as HTMLButtonElement).disabled = !i;
+  const folderBtn = $('folderBtn') as HTMLButtonElement;
+  folderBtn.disabled = !form || !newFolderType();
+  folderBtn.title = form && !selectedFolder && selectedIds.size ? 'Move Into New Folder' : 'Create New Folder';
+  const target = form ? sortTarget() : undefined;
+  ($('sortBtn') as HTMLButtonElement).disabled = !target || membersOf(target).filter((x) => !x.readOnly).length < 2;
 }
 
 $('okBtn').addEventListener('click', () => save(true));
@@ -1600,12 +2022,13 @@ window.addEventListener('resize', () => {
 
 function onState(s: DialogState): void {
   const configsJson = JSON.stringify(s.configs.map((c) => [c.folderPath, c.section, c.index, c.config, c.allowMultiple, c.running]));
-  const reload = configsJson !== lastConfigs || !items.some(dirty);
+  const reload = configsJson !== lastConfigs || !anyDirty();
   state = s;
   for (const [file, list] of Object.entries(s.scripts)) scripts.set(file, list);
   if (reload) {
     lastConfigs = configsJson;
     const keepSelection = selected() && !selected()!.isNew ? selectionKey(selected()!) : undefined;
+    const keepFolder = selectedFolder;
     items = s.configs.map((c) => ({
       id: c.id, folderPath: c.folderPath, folderName: c.folderName, section: c.section, index: c.index,
       origName: String(c.config.name ?? ''), original: JSON.stringify(c.config), config: c.config, kind: c.kind,
@@ -1614,7 +2037,18 @@ function onState(s: DialogState): void {
     }));
     formCache.clear();
     memberRows.clear();
-    selectedId = s.selectedId ?? items.find((i) => keepSelection && selectionKey(i) === keepSelection)?.id ?? items[0]?.id;
+    // A folder selected when Apply was pressed stays selected (empty ones stay listed until the dialog closes).
+    if (keepFolder && !s.selectedId && foldersOf(keepFolder.type).includes(keepFolder.name) && buildTree().some((t) => t.key === keepFolder.type)) {
+      selectedFolder = keepFolder;
+      selectedId = undefined;
+      folderMembers = membersOf(keepFolder).map((i) => i.id);
+    } else {
+      selectedFolder = undefined;
+      selectedId = s.selectedId ?? items.find((i) => keepSelection && selectionKey(i) === keepSelection)?.id ?? items[0]?.id;
+    }
+    selectedIds = new Set(selectedId ? [selectedId] : []);
+    anchorId = selectedId;
+    folderError = '';
     jsonMode = false;
     jsonError = '';
     setMessage('');

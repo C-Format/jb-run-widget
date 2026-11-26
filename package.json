@@ -2,7 +2,7 @@
   "name": "jb-run-widget",
   "displayName": "JB Run Widget",
   "description": "JetBrains-style Run widget (configuration, Run, Debug, Stop) and Run/Debug Configurations dialog with forms for Python, FastAPI, Django, Flask, pytest, Node.js, npm, Cargo, Go and Java, on top of launch.json.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "DrFormat",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -43,6 +43,7 @@
       { "command": "jbRunWidget.run", "title": "Run", "category": "Run Widget", "icon": { "light": "resources/run-light.svg", "dark": "resources/run-dark.svg" } },
       { "command": "jbRunWidget.debug", "title": "Debug", "category": "Run Widget", "icon": { "light": "resources/debug-light.svg", "dark": "resources/debug-dark.svg" } },
       { "command": "jbRunWidget.stop", "title": "Stop", "category": "Run Widget", "icon": { "light": "resources/stop-light.svg", "dark": "resources/stop-dark.svg" } },
+      { "command": "jbRunWidget.stopChoose", "title": "Stop…", "category": "Run Widget" },
       { "command": "jbRunWidget.rerun", "title": "Rerun", "category": "Run Widget", "icon": "$(debug-rerun)" },
       { "command": "jbRunWidget.select", "title": "Select Configuration…", "category": "Run Widget" },
       { "command": "jbRunWidget.runChoose", "title": "Run…", "category": "Run Widget" },
@@ -56,12 +57,13 @@
     "menus": {
       "editor/title": [
         { "command": "jbRunWidget.run", "when": "jbRunWidget.hasConfig && jbRunWidget.canRun && config.jbRunWidget.editorTitleButtons", "group": "navigation@1" },
-        { "command": "jbRunWidget.debug", "when": "jbRunWidget.hasConfig && config.jbRunWidget.editorTitleButtons", "group": "navigation@2" },
+        { "command": "jbRunWidget.debug", "when": "jbRunWidget.canDebug && config.jbRunWidget.editorTitleButtons", "group": "navigation@2" },
         { "command": "jbRunWidget.stop", "when": "jbRunWidget.running && config.jbRunWidget.editorTitleButtons", "group": "navigation@3" }
       ],
       "commandPalette": [
         { "command": "jbRunWidget.rerun", "when": "jbRunWidget.running" },
         { "command": "jbRunWidget.stop", "when": "jbRunWidget.anyRunning" },
+        { "command": "jbRunWidget.stopChoose", "when": "jbRunWidget.anyRunning" },
         { "command": "jbRunWidget.saveTemporary", "when": "jbRunWidget.selectedTemporary" }
       ],
       "editor/context": [
@@ -74,7 +76,7 @@
       { "command": "jbRunWidget.debug", "mac": "ctrl+d", "key": "shift+f9", "when": "!terminalFocus" },
       { "command": "jbRunWidget.runChoose", "mac": "ctrl+alt+r", "key": "alt+shift+f10", "when": "!terminalFocus" },
       { "command": "jbRunWidget.debugChoose", "mac": "ctrl+alt+d", "key": "alt+shift+f9", "when": "!terminalFocus" },
-      { "command": "jbRunWidget.stop", "mac": "cmd+f2", "key": "ctrl+f2", "when": "jbRunWidget.anyRunning" },
+      { "command": "jbRunWidget.stopChoose", "mac": "cmd+f2", "key": "ctrl+f2", "when": "jbRunWidget.anyRunning" },
       { "command": "jbRunWidget.runContext", "mac": "ctrl+shift+r", "key": "ctrl+shift+f10", "when": "editorTextFocus" },
       { "command": "jbRunWidget.debugContext", "mac": "ctrl+shift+d", "key": "ctrl+shift+f9", "when": "editorTextFocus" }
     ],

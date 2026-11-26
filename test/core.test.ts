@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { applyChanges, minimalEdit, readLaunch } from '../src/launchFile';
+import { applyChanges, minimalEdit, readLaunch, reorder } from '../src/launchFile';
 import { AnsiParser, findLinks } from '../src/shared/ansi';
 import { commandLine } from '../src/shared/commandLine';
 import { compoundMembers, endedBeforeReady, inTurn, outputHas, portNumber, waitingFor, waves, writeCompound } from '../src/shared/compound';
@@ -13,8 +13,8 @@ import { statusIcon, TYPE_ICONS, typeIcon } from '../src/shared/icons';
 import { type FileSystem, validateConfiguration } from '../src/shared/validate';
 import { describeInterpreter, findInterpreters, resolveInterpreter } from '../src/python';
 import {
-  commonFromConfig, commonToConfig, detectFastApiApp, fastApiFromConfig, fastApiToConfig, joinArgs, type LaunchConfig,
-  pythonFromConfig, pythonToConfig, splitArgs, storePath, uniqueName,
+  commonFromConfig, commonToConfig, detectFastApiApp, fastApiFromConfig, fastApiToConfig, groupName, joinArgs, type LaunchConfig,
+  pythonFromConfig, pythonToConfig, splitArgs, storePath, uniqueName, withGroup,
 } from '../src/shared/forms';
 import { detectConfigurations, signature } from '../src/shared/detect';
 import { convertJb, jbConfigurations, type JbContext, jbImportName, jbKey } from '../src/shared/jetbrains';
@@ -142,6 +142,52 @@ assert.equal(readLaunch('{ "configurations": [ { "name": ').broken, true);
 
 assert.deepEqual(minimalEdit('abcXdef', 'abcYYdef'), { start: 3, end: 4, text: 'YY' });
 assert.equal(minimalEdit('same', 'same'), null);
+
+// The order of the entries (Sort Configurations, dragging in the dialog): each moves as written, with the
+// comments above it; a comment on the line of the comma stays with the entry before it; entries not
+// named keep their places.
+const ordered = `{
+  "version": "0.2.0",
+  "configurations": [
+    // the web front
+    { "name": "Web", "type": "node" }, // after Web
+    {
+      "type": "node" // no name: not listed
+    },
+
+    /* the API */
+    {
+      "name": "API", // inside
+      "type": "debugpy"
+    },
+    { "name": "Core", "type": "lldb" },
+  ],
+  "compounds": [{ "name": "All", "configurations": ["Web", "API"] }]
+}
+`;
+out = reorder(ordered, 'configurations', ['API', 'Core', 'Web']);
+assert.equal(readLaunch(out).broken, false);
+assert.deepEqual(readLaunch(out).configurations.map((c) => c.name ?? '-'), ['API', '-', 'Core', 'Web']);
+assert.ok(/\/\* the API \*\/\s*\{\s*"name": "API", \/\/ inside/.test(out), 'the comment above moves with its entry');
+assert.ok(/\/\/ the web front\s*\{ "name": "Web"/.test(out), 'so does a line comment');
+assert.ok(/"name": "API"[\s\S]*?\}, \/\/ after Web/.test(out), "the comment on the comma's line stays in its place");
+assert.ok(/"Web", "type": "node" \}\s*,\s*\]/.test(out), 'the trailing comma stays');
+assert.equal(reorder(ordered, 'configurations', ['Web', 'API', 'Core']), ordered, 'the same order changes nothing');
+assert.equal(reorder(ordered, 'compounds', ['All']), ordered);
+// With changes: a copy next to its original (it is added at the end, then moved), and a rename.
+out = applyChanges(text, [
+  { section: 'configurations', config: { name: 'Run (1)', type: 'debugpy', request: 'launch', module: 'uvicorn' } },
+  { section: 'configurations', index: 1, name: 'Old', config: { name: 'Older', type: 'node', request: 'launch' } },
+], { configurations: ['Run', 'Run (1)', 'Older'] });
+assert.deepEqual(readLaunch(out).configurations.map((c) => c.name), ['Run', 'Run (1)', 'Older']);
+assert.ok(out.includes('"name": "Run", // the API'), 'the moved entries keep their comments');
+
+// Folders of the dialog: presentation.group, the rest of presentation stays.
+assert.equal(groupName({ name: 'A', presentation: { group: 'Servers', order: 2 } }), 'Servers');
+assert.equal(groupName({ name: 'A', presentation: { group: 3 } }), '');
+assert.deepEqual(withGroup({ name: 'A' }, 'Servers'), { name: 'A', presentation: { group: 'Servers' } });
+assert.deepEqual(withGroup({ name: 'A', presentation: { group: 'Servers', order: 2 } }, ''), { name: 'A', presentation: { order: 2 } });
+assert.deepEqual(withGroup({ name: 'A', presentation: { group: 'Servers' } }, ''), { name: 'A' });
 
 // ---------------------------------------------------------------- configuration types (src/shared/types.ts)
 const ctx: Ctx = { folder: F, detectedApp: () => 'app', scripts: (file) => (file === `${F}/package.json` ? ['build', 'dev', 'test'] : undefined) };
@@ -273,6 +319,19 @@ assert.equal(read('cargo', cg).command, 'test --package foo it_works -- --nocapt
 cg = edit('cargo', def('cargo').create('C', ctx), { command: 'run --bin app', backtrace: '1' });
 assert.deepEqual([cg.cargo, cg.env], [{ args: ['build', '--bin', 'app'], filter: { name: 'app', kind: 'bin' } }, { RUST_BACKTRACE: '1' }]);
 assert.equal(read('cargo', cg).backtrace, '1');
+// A binary with subcommands, as Find Configurations in Project adds a package outside the root (the user's
+// FleetFoot server): its subcommand after `--`, or right after the options, as `cargo run` takes it.
+const ff = {
+  name: 'Run fleetfoot-server', type: 'lldb', request: 'launch',
+  cargo: { args: ['build', '--bin=fleetfoot-server', '--manifest-path=${workspaceFolder}/server/Cargo.toml'], filter: { name: 'fleetfoot-server', kind: 'bin' } },
+  args: [], cwd: '${workspaceFolder}', sourceLanguages: ['rust'],
+};
+same('cargo', ff);
+assert.equal(read('cargo', ff).command, 'run --bin=fleetfoot-server --manifest-path=${workspaceFolder}/server/Cargo.toml');
+assert.deepEqual(edit('cargo', ff, { command: `${read('cargo', ff).command} -- serve --config dev.toml` }), { ...ff, args: ['serve', '--config', 'dev.toml'] });
+assert.deepEqual(edit('cargo', ff, { command: `${read('cargo', ff).command} serve --config dev.toml` }), { ...ff, args: ['serve', '--config', 'dev.toml'] },
+  'without --: the program\'s arguments too, not a build of "serve"');
+assert.equal(read('cargo', { ...ff, args: ['serve', '--config', 'dev.toml'] }).command, `${read('cargo', ff).command} -- serve --config dev.toml`);
 
 // Go.
 const gb = def('gobuild').create('G', ctx);
@@ -570,6 +629,12 @@ assert.equal(edit('jvmremote', jr, { port: '' }).port, 5005);
   assert.equal(jbImportName('gobuild', 'Google sync'), 'Go Build Google sync (from JB)', 'a whole word only');
   assert.equal(jbImportName('node', 'node server'), 'node server (from JB)');
   assert.equal(convertJb(configs.find((c) => c.name === 'shop')!, { ...jctx, exists: () => false }), undefined, 'Django without manage.py');
+  // The folder of the IDE's dialog is the folder of ours: presentation.group.
+  const foldered = jbConfigurations([`<component name="RunManager">
+    <configuration name="api" type="Python.FastAPI" folderName="Servers"><option name="file" value="$PROJECT_DIR$/app/main.py" /></configuration>
+    <configuration name="Both" type="CompoundRunConfigurationType" folderName="Sets"><toRun name="api" type="Python.FastAPI" /></configuration>
+  </component>`]).map((c) => convertJb(c, jctx));
+  assert.deepEqual(foldered.map((x) => [x?.kind, x?.config.presentation]), [['fastapi', { group: 'Servers' }], ['compound', { group: 'Sets' }]]);
 }
 
 // ---------------------------------------------------------------- console output (src/shared/ansi.ts)

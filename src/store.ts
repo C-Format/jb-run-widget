@@ -1,7 +1,7 @@
 // All launch configurations of the workspace: .vscode/launch.json of every folder (editable) and the
 // "launch" section of a .code-workspace file (read only). Keeps the selected one.
 import * as vscode from 'vscode';
-import { applyChanges, type Change, deepEqual, EMPTY_LAUNCH, minimalEdit, readLaunch } from './launchFile';
+import { applyChanges, type Change, deepEqual, EMPTY_LAUNCH, minimalEdit, type Order, readLaunch } from './launchFile';
 import { type LaunchConfig, uniqueName } from './shared/forms';
 import { type Kind, kindOf } from './shared/types';
 import type { Section } from './shared/protocol';
@@ -26,6 +26,8 @@ const TEMPORARY_LIMIT = 5;
 
 const SELECTED = 'jbRunWidget.selected';
 const MULTIPLE = 'jbRunWidget.allowMultiple';
+/** The selection that runs the file of the editor (Current File of JetBrains' widget), not a configuration. */
+export const CURRENT_FILE = '::currentFile';
 
 export function configKey(folderPath: string, section: Section, name: string): string {
   return `${folderPath}::${section}::${name}`;
@@ -68,8 +70,7 @@ export class ConfigStore implements vscode.Disposable {
    */
   addTemporary(folder: vscode.WorkspaceFolder | undefined, config: LaunchConfig, kind: Kind): RunConfig {
     const folderPath = folder?.uri.fsPath ?? '';
-    const bare = (c: LaunchConfig) => ({ ...c, name: undefined });
-    const same = this.temporary.find((t) => t.folderPath === folderPath && deepEqual(bare(t.config), bare(config)));
+    const same = this.findTemporary(folder, config);
     if (same) {
       this.temporary = [...this.temporary.filter((t) => t !== same), same];
       this.emitter.fire();
@@ -86,6 +87,13 @@ export class ConfigStore implements vscode.Disposable {
     return c;
   }
 
+  /** The temporary configuration that runs the same as `config` (whatever it is named). */
+  findTemporary(folder: vscode.WorkspaceFolder | undefined, config: LaunchConfig): RunConfig | undefined {
+    const folderPath = folder?.uri.fsPath ?? '';
+    const bare = (c: LaunchConfig) => ({ ...c, name: undefined });
+    return this.temporary.find((t) => t.folderPath === folderPath && deepEqual(bare(t.config), bare(config)));
+  }
+
   /** Puts a temporary configuration into launch.json of its folder (the first folder's for a file outside them). */
   async saveTemporary(c: RunConfig): Promise<RunConfig | undefined> {
     const folder = c.folder ?? vscode.workspace.workspaceFolders?.[0];
@@ -100,11 +108,19 @@ export class ConfigStore implements vscode.Disposable {
     return this.broken;
   }
 
+  /** The selected configuration; none while Current File is selected. */
   get selected(): RunConfig | undefined {
     const key = this.state.get<string>(SELECTED);
+    if (key === CURRENT_FILE) return undefined;
     return this.configs.find((c) => c.key === key) ?? this.list.find((c) => !hidden(c)) ?? this.list[0];
   }
 
+  /** Current File is selected: Run and Debug run the file of the editor. */
+  get currentFile(): boolean {
+    return this.state.get<string>(SELECTED) === CURRENT_FILE;
+  }
+
+  /** A configuration, or CURRENT_FILE. */
   async select(c: RunConfig | string): Promise<void> {
     await this.state.update(SELECTED, typeof c === 'string' ? c : c.key);
     this.emitter.fire();
@@ -177,11 +193,16 @@ export class ConfigStore implements vscode.Disposable {
     this.emitter.fire();
   }
 
-  /** Writes changes into the launch.json files through the editor (undo works, open editors stay in sync). */
-  async save(changesByFolder: Map<string, Change[]>): Promise<void> {
-    for (const [folderPath, changes] of changesByFolder) {
+  /**
+   * Writes changes into the launch.json files through the editor (undo works, open editors stay in sync),
+   * and puts their entries in a new order where `orderByFolder` gives one.
+   */
+  async save(changesByFolder: Map<string, Change[]>, orderByFolder: Map<string, Order> = new Map()): Promise<void> {
+    for (const folderPath of new Set([...changesByFolder.keys(), ...orderByFolder.keys()])) {
+      const changes = changesByFolder.get(folderPath) ?? [];
+      const order = orderByFolder.get(folderPath) ?? {};
       const folder = vscode.workspace.workspaceFolders?.find((f) => f.uri.fsPath === folderPath);
-      if (!folder || !changes.length) continue;
+      if (!folder || (!changes.length && !Object.keys(order).length)) continue;
       const uri = launchUri(folder);
       if ((await readText(uri)) === undefined) {
         await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(folder.uri, '.vscode'));
@@ -189,7 +210,7 @@ export class ConfigStore implements vscode.Disposable {
       }
       const doc = await vscode.workspace.openTextDocument(uri);
       const before = doc.getText();
-      const after = applyChanges(before, changes);
+      const after = applyChanges(before, changes, order);
       const edit = minimalEdit(before, after);
       if (edit) {
         const we = new vscode.WorkspaceEdit();
