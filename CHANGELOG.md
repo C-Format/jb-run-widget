@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.1
+
+- Added a GitHub repository link to the extension's Marketplace listing.
+- Added screenshots of the configuration dialog, the Debug window, and ordered Compound launches, plus links to JB Commit Panel and JB Dark.
+
 ## 0.9.0
 
 - **Folders** in the Run/Debug Configurations dialog, as in JetBrains IDEs: 📁 puts the selected configurations into a new folder, drag them into a folder, out of it or between others, and **↓a** sorts them by name. ⌘-click and ⇧-click select several configurations, − removes them all. A folder is `presentation.group` in launch.json, which VS Code's own list groups by too; the order of the dialog is that of launch.json. The widget lists the configurations of a folder under its name, and the folders of JetBrains IDEs come along with their configurations.
