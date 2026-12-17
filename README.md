@@ -4,6 +4,8 @@ A JetBrains-style **Run widget** and **Run/Debug Configurations** dialog for VS 
 
 Everything is stored in the usual `.vscode/launch.json`, so VS Code's own Run and Debug view has the same configurations.
 
+![FastAPI configuration with grouped configurations in the sidebar](docs/screenshots/configurations.png)
+
 ## Run widget
 
 On the right of the status bar:
@@ -20,6 +22,8 @@ Run, Debug and Stop are also at the top right of editors (the `jbRunWidget.edito
 Starting a configuration that is already running asks to stop and rerun it, unless **Allow multiple instances** is on for it. Configurations that attach to a running process (Python Remote Debug, Attach to Node.js, Remote JVM Debug) have Debug only, as in JetBrains IDEs.
 
 ## Run and Debug windows
+
+![Debug window showing the command line, captured output, and breakpoint controls](docs/screenshots/debug.png)
 
 What the widget starts shows up in the **Run** and **Debug** windows of the panel, next to the Terminal, as in JetBrains IDEs:
 
@@ -91,6 +95,8 @@ A folder is the `presentation.group` of its configurations in launch.json, which
 
 ## Compounds in turn
 
+![Compound configuration with readiness checks for a port, process exit, and console output](docs/screenshots/compound.png)
+
 A **Compound** runs several configurations with one click. VS Code starts them all at once; the widget can start them in turn, for a product whose core has to be up before its backends, and the backends before the frontends:
 
 - the form of a compound lists its configurations in the order they start: **+** adds one (from another folder of the workspace too), **−** removes it, ↑ and ↓ move it;
@@ -160,6 +166,11 @@ In the dialog: ⌘Enter (Ctrl+Enter) is OK, Esc is Cancel, and in the list of co
 ## Requirements
 
 VS Code 1.90 or newer, and the debugger extensions from the table for the types you use. The dialog opens above the window in VS Code versions with modal editors (the `workbench.editor.useModal` setting); otherwise it opens as an editor tab.
+
+## Related extensions
+
+- [JB Commit Panel](https://marketplace.visualstudio.com/items?itemName=DrFormat.jb-commit-panel) brings a JetBrains-style Git commit panel to VS Code.
+- [JB Dark](https://marketplace.visualstudio.com/items?itemName=DrFormat.pycharm-dark-theme) is a Darcula-inspired color and file icon theme for VS Code.
 
 ## License
 

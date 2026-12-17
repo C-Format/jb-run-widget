@@ -5,6 +5,10 @@
   "version": "0.9.0",
   "publisher": "DrFormat",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/C-Format/jb-run-widget.git"
+  },
   "icon": "resources/icon.png",
   "galleryBanner": {
     "color": "#2B2D30",
@@ -140,7 +144,7 @@
     "test": "esbuild test/core.test.ts --bundle --platform=node --format=cjs --main-fields=module,main --outfile=out/core.test.js --log-level=warning && node out/core.test.js",
     "test:vscode": "node esbuild.mjs && node test/vscode.run.mjs",
     "preview": "node esbuild.mjs && esbuild test/preview.ts --bundle --platform=node --format=cjs --main-fields=module,main --alias:vscode=./test/vscode-stub.ts --outfile=out/preview.js --log-level=warning && node out/preview.js",
-    "package": "npm run typecheck && npm test && node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository -o jb-run-widget.vsix"
+    "package": "npm run typecheck && npm test && node esbuild.mjs --production && vsce package --no-dependencies -o jb-run-widget.vsix"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
